@@ -18,6 +18,7 @@ package androidx.media3.exoplayer.dash.manifest;
 import static androidx.media3.exoplayer.dash.manifest.BaseUrl.DEFAULT_DVB_PRIORITY;
 import static androidx.media3.exoplayer.dash.manifest.BaseUrl.DEFAULT_WEIGHT;
 import static androidx.media3.exoplayer.dash.manifest.BaseUrl.PRIORITY_UNSET;
+import static java.lang.Math.min;
 
 import android.net.Uri;
 import android.text.TextUtils;
@@ -411,6 +412,7 @@ public class DashManifestParser extends DefaultHandler
       throws XmlPullParserException, IOException {
     long id = parseLong(xpp, "id", AdaptationSet.ID_UNSET);
     @C.TrackType int contentType = parseContentType(xpp);
+    int selectionPriority = parseSelectionPriority(xpp);
 
     String mimeType = xpp.getAttributeValue(null, "mimeType");
     String codecs = xpp.getAttributeValue(null, "codecs");
@@ -541,7 +543,8 @@ public class DashManifestParser extends DefaultHandler
               labels,
               drmSchemeType,
               drmSchemeDatas,
-              inbandEventStreams));
+              inbandEventStreams,
+              selectionPriority));
     }
 
     return buildAdaptationSet(
@@ -550,7 +553,10 @@ public class DashManifestParser extends DefaultHandler
         representations,
         accessibilityDescriptors,
         essentialProperties,
-        supplementalProperties);
+        supplementalProperties,
+        selectionPriority != Format.NO_VALUE
+            ? selectionPriority
+            : AdaptationSet.DEFAULT_SELECTION_PRIORITY);
   }
 
   protected AdaptationSet buildAdaptationSet(
@@ -560,13 +566,58 @@ public class DashManifestParser extends DefaultHandler
       List<Descriptor> accessibilityDescriptors,
       List<Descriptor> essentialProperties,
       List<Descriptor> supplementalProperties) {
+    return buildAdaptationSet(
+        id,
+        contentType,
+        representations,
+        accessibilityDescriptors,
+        essentialProperties,
+        supplementalProperties,
+        AdaptationSet.DEFAULT_SELECTION_PRIORITY);
+  }
+
+  protected AdaptationSet buildAdaptationSet(
+      long id,
+      @C.TrackType int contentType,
+      List<Representation> representations,
+      List<Descriptor> accessibilityDescriptors,
+      List<Descriptor> essentialProperties,
+      List<Descriptor> supplementalProperties,
+      int selectionPriority) {
     return new AdaptationSet(
         id,
         contentType,
         representations,
         accessibilityDescriptors,
         essentialProperties,
-        supplementalProperties);
+        supplementalProperties,
+        selectionPriority);
+  }
+
+  /**
+   * Parses the {@code @selectionPriority} attribute of an {@code AdaptationSet}.
+   *
+   * <p>The DASH specification defines it as an unsigned int with a default of 1. Returns {@link
+   * Format#NO_VALUE} if the attribute is missing, negative or malformed (so callers fall back to
+   * the default, and a bad manifest never fails to parse because of it). Values above {@link
+   * Integer#MAX_VALUE} are clamped.
+   */
+  protected int parseSelectionPriority(XmlPullParser xpp) {
+    @Nullable String value = xpp.getAttributeValue(null, "selectionPriority");
+    if (value == null) {
+      return Format.NO_VALUE;
+    }
+    try {
+      long priority = Long.parseLong(value.trim());
+      if (priority < 0) {
+        Log.w(TAG, "Ignoring negative selectionPriority: " + value);
+        return Format.NO_VALUE;
+      }
+      return (int) min(priority, Integer.MAX_VALUE);
+    } catch (NumberFormatException e) {
+      Log.w(TAG, "Ignoring malformed selectionPriority: " + value);
+      return Format.NO_VALUE;
+    }
   }
 
   protected @C.TrackType int parseContentType(XmlPullParser xpp) {
@@ -902,7 +953,32 @@ public class DashManifestParser extends DefaultHandler
       @Nullable String extraDrmSchemeType,
       ArrayList<SchemeData> extraDrmSchemeDatas,
       ArrayList<Descriptor> extraInbandEventStreams) {
+    return buildRepresentation(
+        representationInfo,
+        label,
+        labels,
+        extraDrmSchemeType,
+        extraDrmSchemeDatas,
+        extraInbandEventStreams,
+        /* selectionPriority= */ Format.NO_VALUE);
+  }
+
+  /**
+   * Builds a {@link Representation}. If {@code selectionPriority} is not {@link Format#NO_VALUE},
+   * it is attached to the format as a {@link DashSelectionPriority} in {@link Format#customData}.
+   */
+  protected Representation buildRepresentation(
+      RepresentationInfo representationInfo,
+      @Nullable String label,
+      List<Label> labels,
+      @Nullable String extraDrmSchemeType,
+      ArrayList<SchemeData> extraDrmSchemeDatas,
+      ArrayList<Descriptor> extraInbandEventStreams,
+      int selectionPriority) {
     Format.Builder formatBuilder = representationInfo.format.buildUpon();
+    if (selectionPriority != Format.NO_VALUE) {
+      formatBuilder.setCustomData(new DashSelectionPriority(selectionPriority));
+    }
     if (label != null && labels.isEmpty()) {
       formatBuilder.setLabel(label);
     } else {

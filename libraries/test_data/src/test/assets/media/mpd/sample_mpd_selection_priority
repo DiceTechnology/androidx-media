@@ -1,0 +1,62 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<MPD type="static" duration="1s" mediaPresentationDuration="PT1S">
+ <Period>
+  <SegmentTemplate startNumber="0" timescale="1000" media="sq/$Number$">
+   <SegmentTimeline>
+    <S d="1000"/>
+   </SegmentTimeline>
+  </SegmentTemplate>
+  <!-- 0: explicit value. -->
+  <AdaptationSet id="0" mimeType="audio/mp4" lang="en" selectionPriority="1">
+   <Representation id="0" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="144000">
+    <BaseURL>https://test.com/0</BaseURL>
+   </Representation>
+  </AdaptationSet>
+  <!-- 1: highest value, two representations, Role main. -->
+  <AdaptationSet id="1" mimeType="audio/mp4" lang="fr" selectionPriority="5">
+   <Role schemeIdUri="urn:mpeg:dash:role:2011" value="main"/>
+   <Representation id="1" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="64000">
+    <BaseURL>https://test.com/1</BaseURL>
+   </Representation>
+   <Representation id="2" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="128000">
+    <BaseURL>https://test.com/2</BaseURL>
+   </Representation>
+  </AdaptationSet>
+  <!-- 2: attribute missing. -->
+  <AdaptationSet id="2" mimeType="audio/mp4" lang="de">
+   <Representation id="3" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="144000">
+    <BaseURL>https://test.com/3</BaseURL>
+   </Representation>
+  </AdaptationSet>
+  <!-- 3: malformed value. -->
+  <AdaptationSet id="3" mimeType="audio/mp4" lang="es" selectionPriority="abc">
+   <Representation id="4" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="144000">
+    <BaseURL>https://test.com/4</BaseURL>
+   </Representation>
+  </AdaptationSet>
+  <!-- 4: negative value. -->
+  <AdaptationSet id="4" mimeType="audio/mp4" lang="it" selectionPriority="-3">
+   <Representation id="5" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="144000">
+    <BaseURL>https://test.com/5</BaseURL>
+   </Representation>
+  </AdaptationSet>
+  <!-- 5: max unsigned int, clamped. -->
+  <AdaptationSet id="5" mimeType="audio/mp4" lang="ja" selectionPriority="4294967295">
+   <Representation id="6" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="144000">
+    <BaseURL>https://test.com/6</BaseURL>
+   </Representation>
+  </AdaptationSet>
+  <!-- 6: video carries the value too. -->
+  <AdaptationSet id="6" mimeType="video/mp4" selectionPriority="10">
+   <Representation id="7" codecs="avc1.4d4015" width="426" height="240" bandwidth="258000">
+    <BaseURL>https://test.com/7</BaseURL>
+   </Representation>
+  </AdaptationSet>
+  <!-- 7: zero is a valid explicit value. -->
+  <AdaptationSet id="7" mimeType="audio/mp4" lang="pt" selectionPriority="0">
+   <Representation id="8" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="144000">
+    <BaseURL>https://test.com/8</BaseURL>
+   </Representation>
+  </AdaptationSet>
+ </Period>
+</MPD>

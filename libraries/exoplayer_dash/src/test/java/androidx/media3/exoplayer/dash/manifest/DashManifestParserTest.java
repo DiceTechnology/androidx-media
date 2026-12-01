@@ -85,6 +85,8 @@ public class DashManifestParserTest {
       "media/mpd/sample_mpd_clear_key_license_url";
   private static final String SAMPLE_MPD_DASHIF_LICENSE_URL =
       "media/mpd/sample_mpd_dashif_license_url";
+  private static final String SAMPLE_MPD_SELECTION_PRIORITY =
+      "media/mpd/sample_mpd_selection_priority";
 
   private static final String NEXT_TAG_NAME = "Next";
   private static final String NEXT_TAG = "<" + NEXT_TAG_NAME + "/>";
@@ -323,6 +325,77 @@ public class DashManifestParserTest {
     assertThat(format.codecs).isNull();
     assertThat(format.roleFlags).isEqualTo(0);
     assertThat(adaptationSets.get(2).type).isEqualTo(C.TRACK_TYPE_TEXT);
+  }
+
+  @Test
+  public void parseMediaPresentationDescription_selectionPriority() throws IOException {
+    DashManifestParser parser = new DashManifestParser();
+    DashManifest manifest =
+        parser.parse(
+            Uri.parse("https://example.com/test.mpd"),
+            TestUtil.getInputStream(
+                ApplicationProvider.getApplicationContext(), SAMPLE_MPD_SELECTION_PRIORITY));
+
+    List<AdaptationSet> adaptationSets = manifest.getPeriod(0).adaptationSets;
+
+    // Explicit values are kept on the adaptation set and on every representation's format.
+    assertSelectionPriority(adaptationSets.get(0), 1, /* expectedOnFormat= */ 1);
+    assertSelectionPriority(adaptationSets.get(1), 5, /* expectedOnFormat= */ 5);
+    assertThat(adaptationSets.get(1).representations).hasSize(2);
+    // Missing, malformed and negative values fall back to the default, with nothing on the format.
+    int defaultPriority = AdaptationSet.DEFAULT_SELECTION_PRIORITY;
+    assertSelectionPriority(adaptationSets.get(2), defaultPriority, /* expectedOnFormat= */ null);
+    assertSelectionPriority(adaptationSets.get(3), defaultPriority, /* expectedOnFormat= */ null);
+    assertSelectionPriority(adaptationSets.get(4), defaultPriority, /* expectedOnFormat= */ null);
+    // Values above Integer.MAX_VALUE are clamped.
+    assertSelectionPriority(
+        adaptationSets.get(5), Integer.MAX_VALUE, /* expectedOnFormat= */ Integer.MAX_VALUE);
+    // Video carries the value too.
+    assertSelectionPriority(adaptationSets.get(6), 10, /* expectedOnFormat= */ 10);
+    // Zero is a valid explicit value.
+    assertSelectionPriority(adaptationSets.get(7), 0, /* expectedOnFormat= */ 0);
+
+    // The parser only exposes the value: no selection flags are set from it, and other format
+    // fields are unchanged.
+    for (AdaptationSet adaptationSet : adaptationSets) {
+      for (Representation representation : adaptationSet.representations) {
+        assertThat(representation.format.selectionFlags).isEqualTo(0);
+      }
+    }
+    Format mainFormat = adaptationSets.get(1).representations.get(1).format;
+    assertThat(mainFormat.language).isEqualTo("fr");
+    assertThat(mainFormat.roleFlags).isEqualTo(C.ROLE_FLAG_MAIN);
+    assertThat(mainFormat.bitrate).isEqualTo(128000);
+  }
+
+  @Test
+  public void dashSelectionPriority_getValue_defaultsWithoutCustomData() {
+    Format withPriority = new Format.Builder().setCustomData(new DashSelectionPriority(7)).build();
+    Format withoutPriority = new Format.Builder().build();
+    Format withOtherCustomData = new Format.Builder().setCustomData("other").build();
+
+    assertThat(DashSelectionPriority.getValue(withPriority)).isEqualTo(7);
+    assertThat(DashSelectionPriority.fromFormat(withoutPriority)).isNull();
+    assertThat(DashSelectionPriority.getValue(withoutPriority))
+        .isEqualTo(AdaptationSet.DEFAULT_SELECTION_PRIORITY);
+    assertThat(DashSelectionPriority.fromFormat(withOtherCustomData)).isNull();
+    assertThat(DashSelectionPriority.getValue(withOtherCustomData))
+        .isEqualTo(AdaptationSet.DEFAULT_SELECTION_PRIORITY);
+  }
+
+  private static void assertSelectionPriority(
+      AdaptationSet adaptationSet, int expected, @Nullable Integer expectedOnFormat) {
+    assertThat(adaptationSet.selectionPriority).isEqualTo(expected);
+    for (Representation representation : adaptationSet.representations) {
+      @Nullable
+      DashSelectionPriority priority = DashSelectionPriority.fromFormat(representation.format);
+      if (expectedOnFormat == null) {
+        assertThat(priority).isNull();
+      } else {
+        assertThat(priority).isEqualTo(new DashSelectionPriority(expectedOnFormat));
+      }
+      assertThat(DashSelectionPriority.getValue(representation.format)).isEqualTo(expected);
+    }
   }
 
   @Test
