@@ -66,6 +66,12 @@ public abstract class SpliceDescriptor {
     while (descriptorLoopLength > 5) {
       DescriptorType descriptorType = DescriptorType.from(sectionData.readUnsignedByte());
       int descriptorLength = sectionData.readUnsignedByte();
+      descriptorLoopLength -= descriptorLength + 2;
+      if (descriptorType == null) {
+        // Skip unknown descriptors, e.g. private ones.
+        sectionData.skipBytes(descriptorLength);
+        continue;
+      }
       switch (descriptorType) {
         case AVAIL_DESCRIPTOR:
           descriptors.add(AvailDescriptor.parseFromSection(sectionData, descriptorLength));
@@ -83,12 +89,7 @@ public abstract class SpliceDescriptor {
         case AUDIO_DESCRIPTOR:
           descriptors.add(AudioDescriptor.parseFromSection(sectionData, descriptorLength));
           break;
-        default:
-          sectionData.skipBytes(descriptorLength);
-          // Do nothing.
-          break;
       }
-      descriptorLoopLength -= descriptorLength + 2;
     }
     skipBytes(sectionEndPosition, sectionData);
     return descriptors;

@@ -15,6 +15,8 @@
  */
 package androidx.media3.ui;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import android.content.Context;
 import android.content.res.Resources;
 import android.content.res.TypedArray;
@@ -39,7 +41,6 @@ import android.util.DisplayMetrics;
 import androidx.annotation.Nullable;
 import androidx.media3.common.text.Cue;
 import androidx.media3.common.text.TextShadow;
-import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.Log;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -200,7 +201,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       return;
     }
 
-    this.cueText = cue.text;
+    this.cueText = BidiUtils.containsRtl(cue.text) ? BidiUtils.wrapText(cue.text) : cue.text;
     this.cueTextAlignment = cue.textAlignment;
     this.cueBitmap = cue.bitmap;
     this.cueLine = cue.line;
@@ -226,10 +227,10 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     this.parentBottom = cueBoxBottom;
 
     if (isTextCue) {
-      Assertions.checkNotNull(cueText);
+      checkNotNull(cueText);
       setupTextLayout();
     } else {
-      Assertions.checkNotNull(cueBitmap);
+      checkNotNull(cueBitmap);
       setupBitmapLayout();
     }
     drawLayout(canvas, isTextCue);
@@ -411,8 +412,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     if (isTextCue) {
       drawTextLayout(canvas);
     } else {
-      Assertions.checkNotNull(bitmapRect);
-      Assertions.checkNotNull(cueBitmap);
+      checkNotNull(bitmapRect);
+      checkNotNull(cueBitmap);
       drawBitmapLayout(canvas);
     }
   }

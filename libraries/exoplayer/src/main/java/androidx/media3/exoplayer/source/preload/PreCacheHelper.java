@@ -15,7 +15,7 @@
  */
 package androidx.media3.exoplayer.source.preload;
 
-import static androidx.media3.common.util.Assertions.checkState;
+import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.min;
 
 import android.content.Context;
@@ -88,6 +88,13 @@ public final class PreCacheHelper {
         long contentLength,
         long bytesDownloaded,
         float percentageDownloaded) {}
+
+    /**
+     * Called from {@link PreCacheHelper} when the pre-caching has fully completed.
+     *
+     * @param mediaItem The {@link MediaItem} passed to create the {@link PreCacheHelper}.
+     */
+    default void onPreCacheCompleted(MediaItem mediaItem) {}
 
     /**
      * Called from {@link PreCacheHelper} when error occurs during the preparation.
@@ -508,6 +515,8 @@ public final class PreCacheHelper {
             @Nullable IOException finalException = task.finalException;
             if (!task.isRemove && finalException != null) {
               notifyListeners(listener -> listener.onDownloadError(mediaItem, finalException));
+            } else if (!task.isRemove) {
+              notifyListeners(listener -> listener.onPreCacheCompleted(mediaItem));
             }
           });
     }

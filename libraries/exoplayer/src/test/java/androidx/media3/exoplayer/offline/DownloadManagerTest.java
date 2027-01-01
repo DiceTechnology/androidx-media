@@ -15,6 +15,7 @@
  */
 package androidx.media3.exoplayer.offline;
 
+import static com.google.common.base.Preconditions.checkNotNull;
 import static com.google.common.truth.Truth.assertThat;
 import static java.util.Arrays.asList;
 
@@ -22,12 +23,12 @@ import android.net.Uri;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.Nullable;
 import androidx.media3.common.StreamKey;
-import androidx.media3.common.util.Assertions;
+import androidx.media3.database.DatabaseProvider;
 import androidx.media3.exoplayer.scheduler.Requirements;
 import androidx.media3.test.utils.DownloadBuilder;
 import androidx.media3.test.utils.DummyMainThread;
 import androidx.media3.test.utils.DummyMainThread.TestRunnable;
-import androidx.media3.test.utils.TestUtil;
+import androidx.media3.test.utils.InMemoryDatabaseRule;
 import androidx.media3.test.utils.robolectric.FakeDownloader;
 import androidx.media3.test.utils.robolectric.TestDownloadManagerListener;
 import androidx.test.core.app.ApplicationProvider;
@@ -38,6 +39,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
+import org.junit.Rule;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
@@ -61,9 +63,12 @@ public class DownloadManagerTest {
   private static final String ID2 = "id2";
   private static final String ID3 = "id3";
 
+  @Rule public final InMemoryDatabaseRule inMemoryDatabaseRule = InMemoryDatabaseRule.create();
+
   @GuardedBy("downloaders")
   private final List<FakeDownloader> downloaders = new ArrayList<>();
 
+  private DatabaseProvider databaseProvider;
   private DownloadManager downloadManager;
   private TestDownloadManagerListener downloadManagerListener;
   private DummyMainThread testThread;
@@ -71,13 +76,25 @@ public class DownloadManagerTest {
   @Before
   public void setUp() throws Exception {
     testThread = new DummyMainThread();
+    databaseProvider = inMemoryDatabaseRule.createDatabaseProvider();
     setupDownloadManager(/* maxParallelDownloads= */ 100);
   }
 
   @After
   public void tearDown() throws Exception {
-    releaseDownloadManager();
-    testThread.release();
+    try {
+      releaseDownloadManager();
+    } finally {
+      try {
+        if (databaseProvider != null) {
+          databaseProvider.getReadableDatabase().close();
+        }
+      } finally {
+        if (testThread != null) {
+          testThread.release();
+        }
+      }
+    }
   }
 
   @Test
@@ -751,7 +768,7 @@ public class DownloadManagerTest {
             downloadManager =
                 new DownloadManager(
                     ApplicationProvider.getApplicationContext(),
-                    new DefaultDownloadIndex(TestUtil.getInMemoryDatabaseProvider()),
+                    new DefaultDownloadIndex(databaseProvider),
                     new FakeDownloaderFactory());
             downloadManager.setMaxParallelDownloads(maxParallelDownloads);
             downloadManager.setMinRetryCount(MIN_RETRY_COUNT);
@@ -814,7 +831,7 @@ public class DownloadManagerTest {
   }
 
   private FakeDownloader getDownloaderAt(int index) throws InterruptedException {
-    return Assertions.checkNotNull(getDownloaderInternal(index, TIMEOUT_MS));
+    return checkNotNull(getDownloaderInternal(index, TIMEOUT_MS));
   }
 
   private void assertNoDownloaderAt(int index) throws InterruptedException {

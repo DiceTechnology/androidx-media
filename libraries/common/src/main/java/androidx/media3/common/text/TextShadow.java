@@ -2,9 +2,11 @@ package androidx.media3.common.text;
 
 import android.os.Bundle;
 import androidx.annotation.NonNull;
+import androidx.annotation.Nullable;
 import androidx.media3.common.util.Util;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 public class TextShadow {
 
@@ -21,6 +23,22 @@ public class TextShadow {
     return components;
   }
 
+  @Override
+  public boolean equals(@Nullable Object obj) {
+    if (this == obj) {
+      return true;
+    }
+    if (obj == null || getClass() != obj.getClass()) {
+      return false;
+    }
+    return components.equals(((TextShadow) obj).components);
+  }
+
+  @Override
+  public int hashCode() {
+    return components.hashCode();
+  }
+
   public Bundle toBundle() {
     Bundle bundle = new Bundle();
     ArrayList<Bundle> componentBundleList = new ArrayList<>();
@@ -33,7 +51,7 @@ public class TextShadow {
 
   public static TextShadow fromBundle(Bundle bundle) {
     @NonNull ArrayList<Bundle> componentBundleList = bundle.getParcelableArrayList(FIELD_COMPONENTS);
-    @NonNull List<Component> components = new ArrayList<>(componentBundleList.size());;
+    @NonNull List<Component> components = new ArrayList<>(componentBundleList.size());
     for (int i = 0; i < componentBundleList.size(); i++) {
       components.add(Component.fromBundle(componentBundleList.get(i)));
     }
@@ -57,6 +75,23 @@ public class TextShadow {
       this.dy = dy;
       this.radius = radius;
       this.color = color;
+    }
+
+    @Override
+    public boolean equals(@Nullable Object obj) {
+      if (this == obj) {
+        return true;
+      }
+      if (obj == null || getClass() != obj.getClass()) {
+        return false;
+      }
+      Component other = (Component) obj;
+      return dx == other.dx && dy == other.dy && radius == other.radius && color == other.color;
+    }
+
+    @Override
+    public int hashCode() {
+      return Objects.hash(dx, dy, radius, color);
     }
 
     public Bundle toBundle() {

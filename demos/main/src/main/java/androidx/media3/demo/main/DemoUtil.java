@@ -103,6 +103,12 @@ public final class DemoUtil {
       return httpDataSourceFactory;
     }
     context = context.getApplicationContext();
+    if (ALLOW_OKHTTP_FOR_NETWORKING) {
+      OkHttpClient.Builder okHttpBuilder = new OkHttpClient.Builder()
+          .addNetworkInterceptor(new StethoInterceptor());
+      httpDataSourceFactory = new OkHttpDataSource.Factory((Call.Factory) okHttpBuilder.build());
+      return httpDataSourceFactory;
+    }
     if (Build.VERSION.SDK_INT >= 30
         && SdkExtensions.getExtensionVersion(Build.VERSION_CODES.S) >= 7) {
       HttpEngine httpEngine = new HttpEngine.Builder(context).build();
@@ -110,18 +116,11 @@ public final class DemoUtil {
           new HttpEngineDataSource.Factory(httpEngine, Executors.newSingleThreadExecutor());
       return httpDataSourceFactory;
     }
-    if (ALLOW_OKHTTP_FOR_NETWORKING) {
-      OkHttpClient.Builder okHttpBuilder = new OkHttpClient.Builder()
-          .addNetworkInterceptor(new StethoInterceptor());
-      httpDataSourceFactory = new OkHttpDataSource.Factory((Call.Factory) okHttpBuilder.build());
+    @Nullable CronetEngine cronetEngine = CronetUtil.buildCronetEngine(context);
+    if (cronetEngine != null) {
+      httpDataSourceFactory =
+          new CronetDataSource.Factory(cronetEngine, Executors.newSingleThreadExecutor());
       return httpDataSourceFactory;
-    } else {
-      @Nullable CronetEngine cronetEngine = CronetUtil.buildCronetEngine(context);
-      if (cronetEngine != null) {
-        httpDataSourceFactory =
-            new CronetDataSource.Factory(cronetEngine, Executors.newSingleThreadExecutor());
-        return httpDataSourceFactory;
-      }
     }
     // The device doesn't support HttpEngine and we failed to instantiate a CronetEngine.
     CookieManager cookieManager = new CookieManager();

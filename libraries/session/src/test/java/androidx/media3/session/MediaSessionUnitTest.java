@@ -18,15 +18,22 @@ package androidx.media3.session;
 import static androidx.test.core.app.ApplicationProvider.getApplicationContext;
 import static com.google.common.truth.Truth.assertThat;
 
+import android.graphics.Bitmap;
+import android.graphics.Color;
 import android.os.Bundle;
 import androidx.media3.common.MediaLibraryInfo;
+import androidx.media3.common.Player;
+import androidx.media3.common.util.BitmapLoader;
 import androidx.media3.session.legacy.MediaSessionManager;
 import androidx.media3.test.utils.TestExoPlayerBuilder;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
+import java.io.ByteArrayOutputStream;
+import java.util.concurrent.atomic.AtomicReference;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.shadows.ShadowLooper;
 
 /** Tests for {@link MediaSession}. */
 @RunWith(AndroidJUnit4.class)
@@ -82,11 +89,12 @@ public class MediaSessionUnitTest { // Avoid naming collision with session_curre
         new MediaSession.ControllerInfo(
             remoteUserInfo,
             MediaLibraryInfo.VERSION_INT,
-            MediaControllerStub.VERSION_INT,
+            MediaLibraryInfo.INTERFACE_VERSION,
             /* trusted= */ true,
             /* cb= */ null,
             /* connectionHints= */ Bundle.EMPTY,
-            /* maxCommandsForMediaItems= */ 0);
+            /* maxCommandsForMediaItems= */ 0,
+            /* isPackageNameVerified= */ true);
 
     assertThat(session.isAutomotiveController(controllerInfo)).isTrue();
   }
@@ -138,11 +146,12 @@ public class MediaSessionUnitTest { // Avoid naming collision with session_curre
         new MediaSession.ControllerInfo(
             remoteUserInfo,
             MediaLibraryInfo.VERSION_INT,
-            MediaControllerStub.VERSION_INT,
+            MediaLibraryInfo.INTERFACE_VERSION,
             /* trusted= */ true,
             /* cb= */ null,
             /* connectionHints= */ Bundle.EMPTY,
-            /* maxCommandsForMediaItems= */ 0);
+            /* maxCommandsForMediaItems= */ 0,
+            /* isPackageNameVerified= */ true);
 
     assertThat(session.isAutoCompanionController(controllerInfo)).isTrue();
   }
@@ -160,11 +169,12 @@ public class MediaSessionUnitTest { // Avoid naming collision with session_curre
         new MediaSession.ControllerInfo(
             remoteUserInfo,
             MediaLibraryInfo.VERSION_INT,
-            MediaControllerStub.VERSION_INT,
+            MediaLibraryInfo.INTERFACE_VERSION,
             /* trusted= */ true,
             /* cb= */ null,
             connectionHints,
-            /* maxCommandsForMediaItems= */ 0);
+            /* maxCommandsForMediaItems= */ 0,
+            /* isPackageNameVerified= */ true);
 
     assertThat(session.isMediaNotificationController(controllerInfo)).isTrue();
   }
@@ -182,11 +192,12 @@ public class MediaSessionUnitTest { // Avoid naming collision with session_curre
         new MediaSession.ControllerInfo(
             remoteUserInfo,
             MediaLibraryInfo.VERSION_INT,
-            MediaControllerStub.VERSION_INT,
+            MediaLibraryInfo.INTERFACE_VERSION,
             /* trusted= */ false,
             /* cb= */ null,
             connectionHints,
-            /* maxCommandsForMediaItems= */ 0);
+            /* maxCommandsForMediaItems= */ 0,
+            /* isPackageNameVerified= */ false);
 
     assertThat(session.isMediaNotificationController(controllerInfo)).isFalse();
   }
@@ -202,11 +213,12 @@ public class MediaSessionUnitTest { // Avoid naming collision with session_curre
         new MediaSession.ControllerInfo(
             remoteUserInfo,
             MediaLibraryInfo.VERSION_INT,
-            MediaControllerStub.VERSION_INT,
+            MediaLibraryInfo.INTERFACE_VERSION,
             /* trusted= */ true,
             /* cb= */ null,
             /* connectionHints= */ Bundle.EMPTY,
-            /* maxCommandsForMediaItems= */ 0);
+            /* maxCommandsForMediaItems= */ 0,
+            /* isPackageNameVerified= */ true);
 
     assertThat(session.isMediaNotificationController(controllerInfo)).isFalse();
   }
@@ -228,9 +240,51 @@ public class MediaSessionUnitTest { // Avoid naming collision with session_curre
             /* trusted= */ true,
             /* cb= */ null,
             connectionHints,
-            /* maxCommandsForMediaItems= */ 0);
+            /* maxCommandsForMediaItems= */ 0,
+            /* isPackageNameVerified= */ true);
 
     assertThat(session.isMediaNotificationController(controllerInfo)).isFalse();
+  }
+
+  @Test
+  public void getBitmapLoader_defaultConfiguration_decodesToExactLimit() throws Exception {
+    int limit = MediaSession.getBitmapDimensionLimit(getApplicationContext());
+    // Create an image slightly larger than the limit, which would trigger the power-of-2
+    // under-shooting bug if not handled. See https://github.com/androidx/media/issues/3134.
+    int imageSize = limit + 20;
+    Bitmap originalBitmap = Bitmap.createBitmap(imageSize, imageSize, Bitmap.Config.ARGB_8888);
+    originalBitmap.eraseColor(Color.RED);
+    ByteArrayOutputStream outputStream = new ByteArrayOutputStream();
+    originalBitmap.compress(Bitmap.CompressFormat.PNG, /* quality= */ 100, outputStream);
+    byte[] imageData = outputStream.toByteArray();
+
+    BitmapLoader bitmapLoader = session.getBitmapLoader();
+    Bitmap decodedBitmap = bitmapLoader.decodeBitmap(imageData).get();
+
+    assertThat(decodedBitmap.getWidth()).isEqualTo(limit);
+    assertThat(decodedBitmap.getHeight()).isEqualTo(limit);
+  }
+
+  @Test
+  public void prepare_withControllerReleasedInListenerCallback_doesNotCrash() throws Exception {
+    AtomicReference<MediaController> controllerReference = new AtomicReference<>();
+    Player.Listener listener =
+        new Player.Listener() {
+          @Override
+          public void onPlaybackStateChanged(int playbackState) {
+            MediaController controller = controllerReference.get();
+            if (controller != null) {
+              controller.release();
+            }
+          }
+        };
+    MediaController controller =
+        new MediaController.Builder(getApplicationContext(), session.getToken()).buildAsync().get();
+    controller.addListener(listener);
+    controllerReference.set(controller);
+
+    session.getPlayer().prepare();
+    ShadowLooper.idleMainLooper();
   }
 
   private static MediaSession.ControllerInfo createMinimalLegacyControllerInfo(
@@ -242,6 +296,7 @@ public class MediaSessionUnitTest { // Avoid naming collision with session_curre
         /* trusted= */ false,
         /* cb= */ null,
         /* connectionHints= */ Bundle.EMPTY,
-        /* maxCommandsForMediaItems= */ 0);
+        /* maxCommandsForMediaItems= */ 0,
+        /* isPackageNameVerified= */ true);
   }
 }

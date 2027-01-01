@@ -18,25 +18,21 @@ package androidx.media3.exoplayer.trackselection;
 import static android.os.Build.VERSION.SDK_INT;
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED;
 import static androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_REQUIRED;
-import static androidx.media3.common.util.Assertions.checkNotNull;
-import static androidx.media3.common.util.Assertions.checkState;
-import static androidx.media3.common.util.Assertions.checkStateNotNull;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_GAPLESS_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_NOT_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.AUDIO_OFFLOAD_SPEED_CHANGE_SUPPORTED;
 import static androidx.media3.exoplayer.RendererCapabilities.isFormatSupported;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static java.lang.annotation.ElementType.TYPE_USE;
 import static java.util.Collections.max;
 
 import android.annotation.SuppressLint;
 import android.content.Context;
 import android.graphics.Point;
-import android.media.AudioFormat;
-import android.media.AudioManager;
 import android.media.Spatializer;
 import android.os.Bundle;
-import android.os.Handler;
-import android.os.Looper;
 import android.text.TextUtils;
 import android.util.Pair;
 import android.util.SparseArray;
@@ -45,10 +41,10 @@ import android.view.accessibility.CaptioningManager;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
 import androidx.annotation.Nullable;
-import androidx.annotation.RequiresApi;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.C.RoleFlags;
+import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.Timeline;
@@ -56,9 +52,7 @@ import androidx.media3.common.TrackGroup;
 import androidx.media3.common.TrackSelectionOverride;
 import androidx.media3.common.TrackSelectionParameters;
 import androidx.media3.common.TrackSelectionParameters.AudioOffloadPreferences;
-import androidx.media3.common.audio.AudioManagerCompat;
 import androidx.media3.common.endeavor.WebUtil;
-import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.BundleCollectionUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.NullableType;
@@ -72,11 +66,15 @@ import androidx.media3.exoplayer.RendererCapabilities.Capabilities;
 import androidx.media3.exoplayer.RendererConfiguration;
 import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.endeavor.TrackCollector;
+import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.MediaSource.MediaPeriodId;
 import androidx.media3.exoplayer.source.TrackGroupArray;
+import androidx.media3.exoplayer.upstream.BandwidthMeter;
+import androidx.media3.exoplayer.util.SpatializerWrapper;
 import com.google.common.base.Predicate;
 import com.google.common.collect.ComparisonChain;
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import com.google.common.collect.Ordering;
 import com.google.common.primitives.Ints;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
@@ -156,7 +154,7 @@ public class DefaultTrackSelector extends MappingTrackSelector
      */
     @SuppressWarnings({"deprecation"}) // Supporting deprecated builder pattern
     public ParametersBuilder(Context context) {
-      delegate = new Parameters.Builder(context);
+      delegate = new Parameters.Builder();
     }
 
     @SuppressWarnings("deprecation") // Intentionally returning deprecated type
@@ -358,14 +356,22 @@ public class DefaultTrackSelector extends MappingTrackSelector
     @CanIgnoreReturnValue
     @Override
     public ParametersBuilder setPreferredVideoLanguage(@Nullable String preferredVideoLanguage) {
-      super.setPreferredVideoLanguage(preferredVideoLanguage);
+      delegate.setPreferredVideoLanguage(preferredVideoLanguage);
       return this;
     }
 
     @CanIgnoreReturnValue
     @Override
     public ParametersBuilder setPreferredVideoLanguages(String... preferredVideoLanguages) {
-      super.setPreferredVideoLanguages(preferredVideoLanguages);
+      delegate.setPreferredVideoLanguages(preferredVideoLanguages);
+      return this;
+    }
+
+    @SuppressWarnings("deprecation") // Intentionally returning deprecated type
+    @CanIgnoreReturnValue
+    @Override
+    public ParametersBuilder setPreferredVideoLabels(String... preferredVideoLabels) {
+      delegate.setPreferredVideoLabels(preferredVideoLabels);
       return this;
     }
 
@@ -526,6 +532,14 @@ public class DefaultTrackSelector extends MappingTrackSelector
     @SuppressWarnings("deprecation") // Intentionally returning deprecated type
     @CanIgnoreReturnValue
     @Override
+    public ParametersBuilder setPreferredAudioLabels(String... preferredAudioLabels) {
+      delegate.setPreferredAudioLabels(preferredAudioLabels);
+      return this;
+    }
+
+    @SuppressWarnings("deprecation") // Intentionally returning deprecated type
+    @CanIgnoreReturnValue
+    @Override
     public ParametersBuilder setAudioOffloadPreferences(
         AudioOffloadPreferences audioOffloadPreferences) {
       delegate.setAudioOffloadPreferences(audioOffloadPreferences);
@@ -533,6 +547,14 @@ public class DefaultTrackSelector extends MappingTrackSelector
     }
 
     // Text
+
+    @SuppressWarnings("deprecation") // Intentionally returning deprecated type
+    @CanIgnoreReturnValue
+    @Override
+    public ParametersBuilder setSelectTextByDefault(boolean selectTextByDefault) {
+      delegate.setSelectTextByDefault(selectTextByDefault);
+      return this;
+    }
 
     @SuppressWarnings("deprecation") // Intentionally returning deprecated type
     @CanIgnoreReturnValue
@@ -572,6 +594,14 @@ public class DefaultTrackSelector extends MappingTrackSelector
     @Override
     public ParametersBuilder setPreferredTextRoleFlags(@C.RoleFlags int preferredTextRoleFlags) {
       delegate.setPreferredTextRoleFlags(preferredTextRoleFlags);
+      return this;
+    }
+
+    @SuppressWarnings("deprecation") // Intentionally returning deprecated type
+    @CanIgnoreReturnValue
+    @Override
+    public ParametersBuilder setPreferredTextLabels(String... preferredTextLabels) {
+      delegate.setPreferredTextLabels(preferredTextLabels);
       return this;
     }
 
@@ -1199,6 +1229,13 @@ public class DefaultTrackSelector extends MappingTrackSelector
 
       @CanIgnoreReturnValue
       @Override
+      public Builder setPreferredVideoLabels(String... preferredVideoLabels) {
+        super.setPreferredVideoLabels(preferredVideoLabels);
+        return this;
+      }
+
+      @CanIgnoreReturnValue
+      @Override
       public Builder setPreferredVideoRoleFlags(@RoleFlags int preferredVideoRoleFlags) {
         super.setPreferredVideoRoleFlags(preferredVideoRoleFlags);
         return this;
@@ -1224,6 +1261,13 @@ public class DefaultTrackSelector extends MappingTrackSelector
       @Override
       public Builder setPreferredAudioRoleFlags(@C.RoleFlags int preferredAudioRoleFlags) {
         super.setPreferredAudioRoleFlags(preferredAudioRoleFlags);
+        return this;
+      }
+
+      @CanIgnoreReturnValue
+      @Override
+      public Builder setPreferredAudioLabels(String... preferredAudioLabels) {
+        super.setPreferredAudioLabels(preferredAudioLabels);
         return this;
       }
 
@@ -1393,6 +1437,13 @@ public class DefaultTrackSelector extends MappingTrackSelector
 
       @CanIgnoreReturnValue
       @Override
+      public Builder setSelectTextByDefault(boolean selectTextByDefault) {
+        super.setSelectTextByDefault(selectTextByDefault);
+        return this;
+      }
+
+      @CanIgnoreReturnValue
+      @Override
       public Builder setPreferredTextLanguageAndRoleFlagsToCaptioningManagerSettings() {
         super.setPreferredTextLanguageAndRoleFlagsToCaptioningManagerSettings();
         return this;
@@ -1433,6 +1484,13 @@ public class DefaultTrackSelector extends MappingTrackSelector
       @Override
       public Builder setIgnoredTextSelectionFlags(@C.SelectionFlags int ignoredTextSelectionFlags) {
         super.setIgnoredTextSelectionFlags(ignoredTextSelectionFlags);
+        return this;
+      }
+
+      @CanIgnoreReturnValue
+      @Override
+      public Builder setPreferredTextLabels(String... preferredTextLabels) {
+        super.setPreferredTextLabels(preferredTextLabels);
         return this;
       }
 
@@ -2356,8 +2414,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
       int groupIndex = bundle.getInt(FIELD_GROUP_INDEX, -1);
       @Nullable int[] tracks = bundle.getIntArray(FIELD_TRACKS);
       int trackType = bundle.getInt(FIELD_TRACK_TYPE, -1);
-      Assertions.checkArgument(groupIndex >= 0 && trackType >= 0);
-      Assertions.checkNotNull(tracks);
+      checkArgument(groupIndex >= 0 && trackType >= 0);
+      checkNotNull(tracks);
       return new SelectionOverride(groupIndex, tracks, trackType);
     }
   }
@@ -2400,19 +2458,21 @@ public class DefaultTrackSelector extends MappingTrackSelector
                   ? (second == Format.NO_VALUE ? 0 : -1)
                   : (second == Format.NO_VALUE ? 1 : (first - second)));
 
-  private final Object lock;
   @Nullable public final Context context;
   private final ExoTrackSelection.Factory trackSelectionFactory;
   private final TrackCollector trackCollector;
 
-  @GuardedBy("lock")
-  private Parameters parameters;
+  // updateOverride also updates applicationParameters from the playback thread.
+  private final Object applicationParametersLock = new Object();
 
-  @GuardedBy("lock")
-  @Nullable
-  private Thread playbackThread;
+  @GuardedBy("applicationParametersLock")
+  private Parameters applicationParameters;
 
-  @Nullable private SpatializerWrapperV32 spatializer;
+  private Parameters playerParameters;
+
+  @Nullable private volatile Thread playbackThread;
+
+  @Nullable private SpatializerWrapper spatializer;
   private AudioAttributes audioAttributes;
   private @MonotonicNonNull Boolean deviceIsTV;
 
@@ -2477,29 +2537,47 @@ public class DefaultTrackSelector extends MappingTrackSelector
       TrackSelectionParameters parameters,
       ExoTrackSelection.Factory trackSelectionFactory,
       @Nullable Context context) {
-    this.lock = new Object();
     this.context = context != null ? context.getApplicationContext() : null;
     this.trackSelectionFactory = trackSelectionFactory;
+    Parameters initialParameters;
     if (parameters instanceof Parameters) {
-      this.parameters = (Parameters) parameters;
+      initialParameters = (Parameters) parameters;
     } else {
-      this.parameters = Parameters.DEFAULT.buildUpon().set(parameters).build();
+      initialParameters = Parameters.DEFAULT.buildUpon().set(parameters).build();
     }
+    this.applicationParameters = initialParameters;
+    this.playerParameters = initialParameters;
     this.audioAttributes = AudioAttributes.DEFAULT;
-    if (this.parameters.constrainAudioChannelCountToDeviceCapabilities && context == null) {
+    if (initialParameters.constrainAudioChannelCountToDeviceCapabilities && context == null) {
       Log.w(TAG, AUDIO_CHANNEL_COUNT_CONSTRAINTS_WARN_MESSAGE);
     }
     trackCollector = new TrackCollector(this);
   }
 
   @Override
+  public void init(InvalidationListener listener, BandwidthMeter bandwidthMeter) {
+    super.init(listener, bandwidthMeter);
+    this.playerParameters = getParameters();
+  }
+
+  @Override
+  public void onParametersActivated(@Nullable TrackSelectionParameters parameters) {
+    if (parameters == null) {
+      return;
+    }
+    if (parameters instanceof Parameters) {
+      this.playerParameters = (Parameters) parameters;
+    } else {
+      this.playerParameters = new Parameters.Builder(this.playerParameters).set(parameters).build();
+    }
+  }
+
+  @Override
   public void release() {
-    synchronized (lock) {
-      if (playbackThread != null) {
-        checkState(
-            playbackThread == Thread.currentThread(),
-            "DefaultTrackSelector is accessed on the wrong thread.");
-      }
+    if (playbackThread != null) {
+      checkState(
+          Thread.currentThread().equals(playbackThread),
+          "DefaultTrackSelector is accessed on the wrong thread.");
     }
     if (SDK_INT >= 32 && spatializer != null) {
       spatializer.release();
@@ -2510,8 +2588,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
 
   @Override
   public Parameters getParameters() {
-    synchronized (lock) {
-      return parameters;
+    synchronized (applicationParametersLock) {
+      return applicationParameters;
     }
   }
 
@@ -2568,18 +2646,18 @@ public class DefaultTrackSelector extends MappingTrackSelector
    * @param parameters The parameters for track selection.
    */
   private void setParametersInternal(Parameters parameters) {
-    Assertions.checkNotNull(parameters);
+    checkNotNull(parameters);
     boolean parametersChanged;
-    synchronized (lock) {
-      parametersChanged = !this.parameters.equals(parameters);
-      this.parameters = parameters;
+    synchronized (applicationParametersLock) {
+      parametersChanged = !this.applicationParameters.equals(parameters);
+      this.applicationParameters = parameters;
     }
 
     if (parametersChanged) {
       if (parameters.constrainAudioChannelCountToDeviceCapabilities && context == null) {
         Log.w(TAG, AUDIO_CHANNEL_COUNT_CONSTRAINTS_WARN_MESSAGE);
       }
-      invalidate();
+      invalidate(parameters);
     }
   }
 
@@ -2607,44 +2685,50 @@ public class DefaultTrackSelector extends MappingTrackSelector
           MediaPeriodId mediaPeriodId,
           Timeline timeline)
           throws ExoPlaybackException {
-    Parameters parameters;
-    synchronized (lock) {
-      playbackThread = Thread.currentThread();
-      parameters = this.parameters;
-    }
+    playbackThread = Thread.currentThread();
     if (deviceIsTV == null && context != null) {
       deviceIsTV = Util.isTv(context);
     }
-    if (parameters.constrainAudioChannelCountToDeviceCapabilities
+    if (playerParameters.constrainAudioChannelCountToDeviceCapabilities
         && SDK_INT >= 32
         && spatializer == null) {
       spatializer =
-          new SpatializerWrapperV32(context, /* defaultTrackSelector= */ this, deviceIsTV);
+          new SpatializerWrapper(
+              context, this::maybeInvalidateForAudioChannelCountConstraints, deviceIsTV);
     }
+
     int rendererCount = mappedTrackInfo.getRendererCount();
     // May update status of track collector for the preferredAudioName, excludeUntilTimes and so on.
-    trackCollector.onMappedTrackInfoChanged(mappedTrackInfo, parameters, getOverrideDefinitions(mappedTrackInfo, parameters));
+    trackCollector.onMappedTrackInfoChanged(
+        mappedTrackInfo, playerParameters, getOverrideDefinitions(mappedTrackInfo, playerParameters));
     ExoTrackSelection.@NullableType Definition[] definitions =
-        selectAllTracks(
-            mappedTrackInfo,
-            rendererFormatSupports,
-            rendererMixedMimeTypeAdaptationSupport,
-            parameters,
-            mediaPeriodId,
-            timeline);
-    parameters = getParameters();
+        new ExoTrackSelection.Definition[rendererCount];
 
-    applyTrackSelectionOverrides(mappedTrackInfo, parameters, C.TRACK_TYPE_CUSTOM_BASE, definitions);
-    applyLegacyRendererOverrides(mappedTrackInfo, parameters, C.TRACK_TYPE_CUSTOM_BASE, definitions);
+    // Apply overrides once so that selectAllTracks is aware of the overridden tracks.
+    applyTrackSelectionOverrides(
+        mappedTrackInfo, playerParameters, C.TRACK_TYPE_CUSTOM_BASE, definitions);
+    applyLegacyRendererOverrides(
+        mappedTrackInfo, playerParameters, C.TRACK_TYPE_CUSTOM_BASE, definitions);
+    applyRendererDisableOverrides(mappedTrackInfo, playerParameters, definitions);
 
-    // Disable renderers if needed.
-    for (int i = 0; i < rendererCount; i++) {
-      @C.TrackType int rendererType = mappedTrackInfo.getRendererType(i);
-      if (parameters.getRendererDisabled(i)
-          || parameters.disabledTrackTypes.contains(rendererType)) {
-        definitions[i] = null;
-      }
-    }
+    // Select remaining tracks based on parameters.
+    selectAllTracks(
+        definitions,
+        mappedTrackInfo,
+        rendererFormatSupports,
+        rendererMixedMimeTypeAdaptationSupport,
+        playerParameters,
+        mediaPeriodId,
+        timeline);
+
+    // Re-apply overrides to enforce them in case selectAllTracks changed them or added additional
+    // tracks that shouldn't be enabled according to the overrides. selectAllTracks may
+    // also have updated the overrides in playerParameters to match the HLS group of the video.
+    applyTrackSelectionOverrides(
+        mappedTrackInfo, playerParameters, C.TRACK_TYPE_CUSTOM_BASE, definitions);
+    applyLegacyRendererOverrides(
+        mappedTrackInfo, playerParameters, C.TRACK_TYPE_CUSTOM_BASE, definitions);
+    applyRendererDisableOverrides(mappedTrackInfo, playerParameters, definitions);
 
     @NullableType
     ExoTrackSelection[] rendererTrackSelections =
@@ -2658,7 +2742,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
     for (int i = 0; i < rendererCount; i++) {
       @C.TrackType int rendererType = mappedTrackInfo.getRendererType(i);
       boolean forceRendererDisabled =
-          parameters.getRendererDisabled(i) || parameters.disabledTrackTypes.contains(rendererType);
+          playerParameters.getRendererDisabled(i)
+              || playerParameters.disabledTrackTypes.contains(rendererType);
       boolean rendererEnabled =
           !forceRendererDisabled
               && (mappedTrackInfo.getRendererType(i) == C.TRACK_TYPE_NONE
@@ -2670,15 +2755,15 @@ public class DefaultTrackSelector extends MappingTrackSelector
     trackCollector.onTrackSelectionsChanged(rendererTrackSelections);
 
     // Configure audio and video renderers to use tunneling if appropriate.
-    if (parameters.tunnelingEnabled) {
+    if (playerParameters.tunnelingEnabled) {
       maybeConfigureRenderersForTunneling(
           mappedTrackInfo, rendererFormatSupports, rendererConfigurations, rendererTrackSelections);
     }
 
     // Configure audio renderer to use offload if appropriate.
-    if (parameters.audioOffloadPreferences.audioOffloadMode != AUDIO_OFFLOAD_MODE_DISABLED) {
+    if (playerParameters.audioOffloadPreferences.audioOffloadMode != AUDIO_OFFLOAD_MODE_DISABLED) {
       maybeConfigureRendererForOffload(
-          parameters,
+          playerParameters,
           mappedTrackInfo,
           rendererFormatSupports,
           rendererConfigurations,
@@ -2703,6 +2788,9 @@ public class DefaultTrackSelector extends MappingTrackSelector
    * AudioOffloadPreferences#AUDIO_OFFLOAD_MODE_REQUIRED} then only audio tracks will be selected.
    * If no audio track is supported in offload, then no track will be selected.
    *
+   * @param definitions The {@link ExoTrackSelection.Definition}s for the renderers to be filled in.
+   *     A null entry indicates no selection was made. The array may contain existing prepopulated
+   *     entries from overrides.
    * @param mappedTrackInfo Mapped track information.
    * @param rendererFormatSupports The {@link Capabilities} for each mapped track, indexed by
    *     renderer, track group and track (in that order).
@@ -2712,11 +2800,10 @@ public class DefaultTrackSelector extends MappingTrackSelector
    * @param mediaPeriodId The {@link MediaPeriodId} of the period for which tracks are to be
    *     selected.
    * @param timeline The {@link Timeline} holding the period for which tracks are to be selected.
-   * @return The {@link ExoTrackSelection.Definition}s for the renderers. A null entry indicates no
-   *     selection was made.
    * @throws ExoPlaybackException If an error occurs while selecting the tracks.
    */
-  protected ExoTrackSelection.@NullableType Definition[] selectAllTracks(
+  protected void selectAllTracks(
+      ExoTrackSelection.@NullableType Definition[] definitions,
       MappedTrackInfo mappedTrackInfo,
       @Capabilities int[][][] rendererFormatSupports,
       @AdaptiveSupport int[] rendererMixedMimeTypeAdaptationSupports,
@@ -2725,8 +2812,6 @@ public class DefaultTrackSelector extends MappingTrackSelector
       Timeline timeline)
       throws ExoPlaybackException {
     int rendererCount = mappedTrackInfo.getRendererCount();
-    ExoTrackSelection.@NullableType Definition[] definitions =
-        new ExoTrackSelection.Definition[rendererCount];
 
     // In order to support our enhancement of hls group feature, we need to maintain the original
     // logic, which is to select video first and then audio. Since 1.6.0, exo has changed to select
@@ -2735,13 +2820,17 @@ public class DefaultTrackSelector extends MappingTrackSelector
     /**
     @Nullable
     Pair<ExoTrackSelection.Definition, Integer> selectedAudio =
-        selectAudioTrack(
-            mappedTrackInfo,
-            rendererFormatSupports,
-            rendererMixedMimeTypeAdaptationSupports,
-            params);
-    if (selectedAudio != null) {
-      definitions[selectedAudio.second] = selectedAudio.first;
+        findDefinitionForType(definitions, C.TRACK_TYPE_AUDIO);
+    if (selectedAudio == null) {
+      selectedAudio =
+          selectAudioTrack(
+              mappedTrackInfo,
+              rendererFormatSupports,
+              rendererMixedMimeTypeAdaptationSupports,
+              params);
+      if (selectedAudio != null) {
+        definitions[selectedAudio.second] = selectedAudio.first;
+      }
     }
     @Nullable
     String selectedAudioLanguage =
@@ -2751,71 +2840,103 @@ public class DefaultTrackSelector extends MappingTrackSelector
 
     @Nullable
     Pair<ExoTrackSelection.Definition, Integer> selectedVideo =
-        selectVideoTrack(
-            mappedTrackInfo,
-            rendererFormatSupports,
-            rendererMixedMimeTypeAdaptationSupports,
-            params,
-            null);
-
+        findDefinitionForType(definitions, C.TRACK_TYPE_VIDEO);
     @Nullable
     Pair<ExoTrackSelection.Definition, Integer> selectedImage =
-        params.isPrioritizeImageOverVideoEnabled || selectedVideo == null
-            ? selectImageTrack(mappedTrackInfo, rendererFormatSupports, params)
-            : null;
-
-    Format selectedVideoFormat = null;
-    if (selectedImage != null) {
-      definitions[selectedImage.second] = selectedImage.first;
-    } else if (selectedVideo != null) {
-      definitions[selectedVideo.second] = selectedVideo.first;
-      selectedVideoFormat = getVideoSelectedFormat(definitions, selectedVideo.second, mappedTrackInfo, params, mediaPeriodId, timeline);
-    }
-
-    @Nullable
-    Pair<ExoTrackSelection.Definition, Integer> selectedAudio =
-        selectAudioTrack(
-            mappedTrackInfo,
-            rendererFormatSupports,
-            rendererMixedMimeTypeAdaptationSupports,
-            params,
-            selectedVideoFormat);
-    if (selectedAudio != null) {
-      definitions[selectedAudio.second] = selectedAudio.first;
-      // We need to update the fact audio override to params because of the group constraint.
-      if (!trackCollector.isNoGroupConstraint()) {
-        updateOverride(selectedAudio.second, selectedVideoFormat, selectedAudio.first, mappedTrackInfo, params);
+        findDefinitionForType(definitions, C.TRACK_TYPE_IMAGE);
+    if (selectedVideo == null && selectedImage == null) {
+      selectedVideo =
+          selectVideoTrack(
+              mappedTrackInfo,
+              rendererFormatSupports,
+              rendererMixedMimeTypeAdaptationSupports,
+              params,
+              /* selectedAudioLanguage= */ null);
+      selectedImage =
+          params.isPrioritizeImageOverVideoEnabled || selectedVideo == null
+              ? selectImageTrack(mappedTrackInfo, rendererFormatSupports, params)
+              : null;
+      if (selectedImage != null) {
+        definitions[selectedImage.second] = selectedImage.first;
+        selectedVideo = null;
+      } else if (selectedVideo != null) {
+        definitions[selectedVideo.second] = selectedVideo.first;
       }
     }
 
+    // Predict the selected video format, so audio and text can match its HLS group.
+    @Nullable Format selectedVideoFormat = null;
+    if (selectedVideo != null && definitions[selectedVideo.second] != null) {
+      selectedVideoFormat =
+          getVideoSelectedFormat(
+              definitions, selectedVideo.second, mappedTrackInfo, params, mediaPeriodId, timeline);
+    }
+
+    // With an HLS group constraint, reselect audio even if overridden, to match the group.
+    @Nullable
+    Pair<ExoTrackSelection.Definition, Integer> selectedAudio =
+        findDefinitionForType(definitions, C.TRACK_TYPE_AUDIO);
+    if (selectedAudio == null || !trackCollector.isNoGroupConstraint()) {
+      @Nullable
+      Pair<ExoTrackSelection.Definition, Integer> newSelectedAudio =
+          selectAudioTrack(
+              mappedTrackInfo,
+              rendererFormatSupports,
+              rendererMixedMimeTypeAdaptationSupports,
+              params,
+              selectedVideoFormat);
+      if (newSelectedAudio != null) {
+        selectedAudio = newSelectedAudio;
+        definitions[selectedAudio.second] = selectedAudio.first;
+        if (!trackCollector.isNoGroupConstraint()) {
+          updateOverride(
+              selectedAudio.second, selectedVideoFormat, selectedAudio.first, mappedTrackInfo, params);
+        }
+      }
+    }
     @Nullable
     String selectedAudioLanguage =
         selectedAudio == null
             ? null
             : selectedAudio.first.group.getFormat(selectedAudio.first.tracks[0]).language;
+
     @Nullable
     Pair<ExoTrackSelection.Definition, Integer> selectedText =
-        selectTextTrack(mappedTrackInfo, rendererFormatSupports, params, selectedVideoFormat, selectedAudioLanguage);
-    if (selectedText != null) {
-      definitions[selectedText.second] = selectedText.first;
-      // We need to update the fact text override to params because of the group constraint.
-      if (!trackCollector.isNoGroupConstraint()) {
-        updateOverride(selectedText.second, selectedVideoFormat, selectedText.first, mappedTrackInfo, params);
+        findDefinitionForType(definitions, C.TRACK_TYPE_TEXT);
+    if (selectedText == null || !trackCollector.isNoGroupConstraint()) {
+      @Nullable
+      Pair<ExoTrackSelection.Definition, Integer> newSelectedText =
+          selectTextTrack(
+              mappedTrackInfo,
+              rendererFormatSupports,
+              params,
+              selectedVideoFormat,
+              selectedAudioLanguage);
+      if (newSelectedText != null) {
+        selectedText = newSelectedText;
+        definitions[selectedText.second] = selectedText.first;
+        if (!trackCollector.isNoGroupConstraint()) {
+          updateOverride(
+              selectedText.second, selectedVideoFormat, selectedText.first, mappedTrackInfo, params);
+        }
       }
     }
+
+    selectMetadataTracks(definitions, mappedTrackInfo, rendererFormatSupports, params);
 
     for (int i = 0; i < rendererCount; i++) {
       int trackType = mappedTrackInfo.getRendererType(i);
       if (trackType != C.TRACK_TYPE_VIDEO
           && trackType != C.TRACK_TYPE_AUDIO
           && trackType != C.TRACK_TYPE_TEXT
-          && trackType != C.TRACK_TYPE_IMAGE) {
+          && trackType != C.TRACK_TYPE_IMAGE
+          && trackType != C.TRACK_TYPE_METADATA
+          && definitions[i] == null) {
         definitions[i] =
             selectOtherTrack(
                 trackType, mappedTrackInfo.getTrackGroups(i), rendererFormatSupports[i], params);
       }
     }
-    return definitions;
   }
 
   private ExoTrackSelection.Definition[] getOverrideDefinitions(MappedTrackInfo mappedTrackInfo, Parameters params) {
@@ -2871,8 +2992,14 @@ public class DefaultTrackSelector extends MappingTrackSelector
       if (shouldUpdateOverride(selectedVideoFormat, trackType, overrideGroup, overrideTracks)) {
         if (overrideGroup != definition.group || !Arrays.equals(overrideTracks, definition.tracks)) {
           TrackSelectionOverride updated = new TrackSelectionOverride(definition.group, Ints.asList(definition.tracks));
-          synchronized (lock) {
-            this.parameters = this.parameters.buildUpon().setOverrideForType(updated).build();
+          // Update both parameters, but keep the application one if the app has already replaced
+          // this override.
+          this.playerParameters = this.playerParameters.buildUpon().setOverrideForType(updated).build();
+          synchronized (applicationParametersLock) {
+            if (this.applicationParameters.overrides.containsValue(existingTrackOverride)) {
+              this.applicationParameters =
+                  this.applicationParameters.buildUpon().setOverrideForType(updated).build();
+            }
           }
         }
       }
@@ -2949,7 +3076,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
   // Video track selection implementation.
 
   /**
-   * Called by {@link #selectAllTracks(MappedTrackInfo, int[][][], int[], Parameters, MediaPeriodId, Timeline)} to create a
+   * Called by {@link #selectAllTracks(ExoTrackSelection.Definition[], MappedTrackInfo, int[][][], int[],
+   * Parameters, MediaPeriodId, Timeline)} to create a
    * {@link ExoTrackSelection.Definition} for a video track selection.
    *
    * @param mappedTrackInfo Mapped track information.
@@ -2999,7 +3127,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
   // Audio track selection implementation.
 
   /**
-   * Called by {@link #selectAllTracks(MappedTrackInfo, int[][][], int[], Parameters, MediaPeriodId, Timeline)} to create a
+   * Called by {@link #selectAllTracks(ExoTrackSelection.Definition[], MappedTrackInfo, int[][][], int[],
+   * Parameters, MediaPeriodId, Timeline)} to create a
    * {@link ExoTrackSelection.Definition} for an audio track selection.
    *
    * @param mappedTrackInfo Mapped track information.
@@ -3040,8 +3169,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
                 group,
                 params,
                 support,
-                this, 
-                selectedVideoFormat, 
+                this,
+                selectedVideoFormat,
                 hasVideoRendererWithMappedTracksFinal,
                 format -> isAudioFormatWithinAudioChannelCountConstraints(format, params),
                 rendererMixedMimeTypeAdaptationSupports[rendererIndex]),
@@ -3083,7 +3212,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
   // Text track selection implementation.
 
   /**
-   * Called by {@link #selectAllTracks(MappedTrackInfo, int[][][], int[], Parameters, MediaPeriodId, Timeline)} to create a
+   * Called by {@link #selectAllTracks(ExoTrackSelection.Definition[], MappedTrackInfo, int[][][], int[],
+   * Parameters, MediaPeriodId, Timeline)} to create a
    * {@link ExoTrackSelection.Definition} for a text track selection.
    *
    * @param mappedTrackInfo Mapped track information.
@@ -3133,7 +3263,8 @@ public class DefaultTrackSelector extends MappingTrackSelector
   // Image track selection implementation.
 
   /**
-   * Called by {@link #selectAllTracks(MappedTrackInfo, int[][][], int[], Parameters, MediaPeriodId, Timeline)} to create a
+   * Called by {@link #selectAllTracks(ExoTrackSelection.Definition[], MappedTrackInfo, int[][][], int[],
+   * Parameters, MediaPeriodId, Timeline)} to create a
    * {@link ExoTrackSelection.Definition} for an image track selection.
    *
    * @param mappedTrackInfo Mapped track information.
@@ -3162,10 +3293,86 @@ public class DefaultTrackSelector extends MappingTrackSelector
         ImageTrackInfo::compareSelections);
   }
 
+  // Metadata track selection implementation.
+
+  /**
+   * Called by {@link #selectAllTracks(ExoTrackSelection.Definition[], MappedTrackInfo, int[][][],
+   * int[], Parameters, MediaPeriodId, Timeline)} to create a {@link ExoTrackSelection.Definition}
+   * instances for metadata track selections.
+   *
+   * @param definitions The full list of selected tracks and output array to mark metadata track
+   *     selections.
+   * @param mappedTrackInfo Mapped track information.
+   * @param rendererFormatSupports The {@link Capabilities} for each mapped track, indexed by
+   *     renderer, track group and track (in that order).
+   * @param params The selector's current constraint parameters.
+   * @throws ExoPlaybackException If an error occurs while selecting the tracks.
+   */
+  protected void selectMetadataTracks(
+      ExoTrackSelection.@NullableType Definition[] definitions,
+      MappedTrackInfo mappedTrackInfo,
+      @Capabilities int[][][] rendererFormatSupports,
+      Parameters params)
+      throws ExoPlaybackException {
+    if (params.audioOffloadPreferences.audioOffloadMode == AUDIO_OFFLOAD_MODE_REQUIRED) {
+      return;
+    }
+    ImmutableSet<String> primaryTrackGroupIds =
+        getSelectedPrimaryTrackGroupIds(definitions, params);
+    // Merge all metadata tracks together to support multiple metadata renderers.
+    ArrayList<TrackGroup> metadataGroupsList = new ArrayList<>();
+    ArrayList<@Capabilities int[]> metadataGroupSupportList = new ArrayList<>();
+    for (int i = 0; i < mappedTrackInfo.getRendererCount(); i++) {
+      int trackType = mappedTrackInfo.getRendererType(i);
+      if (trackType != C.TRACK_TYPE_METADATA) {
+        continue;
+      }
+      TrackGroupArray metadataTracksForRenderer = mappedTrackInfo.getTrackGroups(i);
+      for (int j = 0; j < metadataTracksForRenderer.length; j++) {
+        TrackGroup trackGroup = metadataTracksForRenderer.get(j);
+        metadataGroupsList.add(trackGroup);
+        @Capabilities int[] groupSupport = rendererFormatSupports[i][j].clone();
+        for (int k = 0; k < groupSupport.length; k++) {
+          Format format = trackGroup.getFormat(k);
+          if (format.primaryTrackGroupId != null
+              && !primaryTrackGroupIds.contains(format.primaryTrackGroupId)) {
+            // Mark track as unsupported if it's muxed and the matching primary group is not active.
+            groupSupport[k] = RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE);
+          }
+        }
+        metadataGroupSupportList.add(groupSupport);
+      }
+    }
+    TrackGroup[] metadataGroupsArray = new TrackGroup[metadataGroupsList.size()];
+    Util.nullSafeListToArray(metadataGroupsList, metadataGroupsArray);
+    TrackGroupArray metadataGroups = new TrackGroupArray(metadataGroupsArray);
+    @Capabilities int[][] metadataGroupSupport = new int[metadataGroupSupportList.size()][];
+    Util.nullSafeListToArray(metadataGroupSupportList, metadataGroupSupport);
+    // Find the best metadata track per renderer, remove support for the selected track from the
+    // list and continue until all metadata renderers have a track or no new track is selected.
+    for (int i = 0; i < mappedTrackInfo.getRendererCount(); i++) {
+      int trackType = mappedTrackInfo.getRendererType(i);
+      if (trackType != C.TRACK_TYPE_METADATA) {
+        continue;
+      }
+      definitions[i] =
+          selectOtherTrack(C.TRACK_TYPE_METADATA, metadataGroups, metadataGroupSupport, params);
+      if (definitions[i] != null) {
+        int groupIndex = metadataGroups.indexOf(definitions[i].group);
+        Arrays.fill(
+            metadataGroupSupport[groupIndex],
+            RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE));
+      } else {
+        break;
+      }
+    }
+  }
+
   // Generic track selection methods.
 
   /**
-   * Called by {@link #selectAllTracks(MappedTrackInfo, int[][][], int[], Parameters, MediaPeriodId, Timeline)} to create a
+   * Called by {@link #selectAllTracks(ExoTrackSelection.Definition[], MappedTrackInfo, int[][][], int[],
+   * Parameters, MediaPeriodId, Timeline)} to create a
    * {@link ExoTrackSelection} for a renderer whose type is neither video, audio or text.
    *
    * @param trackType The type of the renderer.
@@ -3205,6 +3412,26 @@ public class DefaultTrackSelector extends MappingTrackSelector
     return selectedGroup == null
         ? null
         : new ExoTrackSelection.Definition(selectedGroup, selectedTrackIndex);
+  }
+
+  private static ImmutableSet<String> getSelectedPrimaryTrackGroupIds(
+      ExoTrackSelection.@NullableType Definition[] definitions, Parameters parameters) {
+    ImmutableSet.Builder<String> primaryTrackGroupIds = ImmutableSet.builder();
+    for (int i = 0; i < definitions.length; i++) {
+      ExoTrackSelection.@NullableType Definition definition = definitions[i];
+      if (definition != null
+          && !parameters.getRendererDisabled(i)
+          && !parameters.disabledTrackTypes.contains(definition.group.type)) {
+        primaryTrackGroupIds.add(definition.group.id);
+        for (int j = 0; j < definition.tracks.length; j++) {
+          Format format = definition.group.getFormat(definition.tracks[j]);
+          if (format.primaryTrackGroupId != null) {
+            primaryTrackGroupIds.add(format.primaryTrackGroupId);
+          }
+        }
+      }
+    }
+    return primaryTrackGroupIds.build();
   }
 
   @Nullable
@@ -3266,25 +3493,18 @@ public class DefaultTrackSelector extends MappingTrackSelector
   }
 
   private void maybeInvalidateForAudioChannelCountConstraints() {
-    boolean shouldInvalidate;
-    synchronized (lock) {
-      shouldInvalidate =
-          parameters.constrainAudioChannelCountToDeviceCapabilities
-              && SDK_INT >= 32
-              && spatializer != null
-              && spatializer.isSpatializationSupported();
-    }
+    boolean shouldInvalidate =
+        playerParameters.constrainAudioChannelCountToDeviceCapabilities
+            && SDK_INT >= 32
+            && spatializer != null
+            && spatializer.isSpatializationSupported();
     if (shouldInvalidate) {
-      invalidate();
+      invalidate(/* parameters= */ null);
     }
   }
 
   private void maybeInvalidateForRendererCapabilitiesChange(Renderer renderer) {
-    boolean shouldInvalidate;
-    synchronized (lock) {
-      shouldInvalidate = parameters.allowInvalidateSelectionsOnRendererCapabilitiesChange;
-    }
-    if (shouldInvalidate) {
+    if (playerParameters.allowInvalidateSelectionsOnRendererCapabilitiesChange) {
       invalidateForRendererCapabilitiesChange(renderer);
     }
   }
@@ -3385,6 +3605,19 @@ public class DefaultTrackSelector extends MappingTrackSelector
         selection = null;
       }
       outDefinitions[rendererIndex] = selection;
+    }
+  }
+
+  private static void applyRendererDisableOverrides(
+      MappedTrackInfo mappedTrackInfo,
+      Parameters parameters,
+      ExoTrackSelection.@NullableType Definition[] definitions) {
+    for (int i = 0; i < mappedTrackInfo.getRendererCount(); i++) {
+      @C.TrackType int rendererType = mappedTrackInfo.getRendererType(i);
+      if (parameters.getRendererDisabled(i)
+          || parameters.disabledTrackTypes.contains(rendererType)) {
+        definitions[i] = null;
+      }
     }
   }
 
@@ -3654,6 +3887,17 @@ public class DefaultTrackSelector extends MappingTrackSelector
     return Integer.bitCount(trackRoleFlags & preferredRoleFlags);
   }
 
+  private static int getBestLabelMatchIndex(Format format, ImmutableList<String> preferredLabels) {
+    for (int i = 0; i < preferredLabels.size(); i++) {
+      for (int j = 0; j < format.labels.size(); j++) {
+        if (format.labels.get(j).value.equals(preferredLabels.get(i))) {
+          return i;
+        }
+      }
+    }
+    return Integer.MAX_VALUE;
+  }
+
   /**
    * Returns preference score for primary, hardware-accelerated video codecs, with higher score
    * being preferred.
@@ -3722,6 +3966,17 @@ public class DefaultTrackSelector extends MappingTrackSelector
       return null;
     }
     return Util.getLocaleLanguageTag(preferredLocale);
+  }
+
+  @Nullable
+  private static Pair<ExoTrackSelection.Definition, Integer> findDefinitionForType(
+      ExoTrackSelection.@NullableType Definition[] definitions, @C.TrackType int trackType) {
+    for (int i = 0; i < definitions.length; i++) {
+      if (definitions[i] != null && definitions[i].group.type == trackType) {
+        return Pair.create(definitions[i], i);
+      }
+    }
+    return null;
   }
 
   /** Base class for track selection information of a {@link Format}. */
@@ -3812,13 +4067,17 @@ public class DefaultTrackSelector extends MappingTrackSelector
     private final int preferredLanguageIndex;
     private final int preferredLanguageScore;
     private final int preferredRoleFlagsScore;
+    private final int preferredLabelMatchIndex;
     private final boolean hasMainOrNoRoleFlag;
     private final int selectedAudioLanguageScore;
     private final boolean allowMixedMimeTypes;
     private final @SelectionEligibility int selectionEligibility;
+    private final boolean usesPrimaryOrFallbackDecoder;
     private final boolean usesPrimaryDecoder;
     private final boolean usesHardwareAcceleration;
     private final int codecPreferenceScore;
+    private final boolean isHdr;
+    @Nullable private final String resolvedMimeType;
 
     public VideoTrackInfo(
         int rendererIndex,
@@ -3885,22 +4144,37 @@ public class DefaultTrackSelector extends MappingTrackSelector
           normalizeUndeterminedLanguageToNull(selectedAudioLanguage) == null;
       selectedAudioLanguageScore =
           getFormatLanguageScore(format, selectedAudioLanguage, selectedAudioLanguageUndetermined);
+
+      String resolvedMimeType = format.sampleMimeType;
+      @RendererCapabilities.DecoderSupport
+      int decoderSupport = RendererCapabilities.getDecoderSupport(formatSupport);
+      if (decoderSupport == RendererCapabilities.DECODER_SUPPORT_FALLBACK_MIMETYPE) {
+        String fallbackMimeType = MediaCodecUtil.getAlternativeCodecMimeType(format);
+        if (fallbackMimeType != null) {
+          resolvedMimeType = fallbackMimeType;
+        }
+      }
+
       int bestMimeTypeMatchIndex = Integer.MAX_VALUE;
       for (int i = 0; i < parameters.preferredVideoMimeTypes.size(); i++) {
-        if (format.sampleMimeType != null
-            && format.sampleMimeType.equals(parameters.preferredVideoMimeTypes.get(i))) {
+        if (resolvedMimeType != null
+            && resolvedMimeType.equals(parameters.preferredVideoMimeTypes.get(i))) {
           bestMimeTypeMatchIndex = i;
           break;
         }
       }
       preferredMimeTypeMatchIndex = bestMimeTypeMatchIndex;
-      usesPrimaryDecoder =
-          RendererCapabilities.getDecoderSupport(formatSupport)
-              == RendererCapabilities.DECODER_SUPPORT_PRIMARY;
+      preferredLabelMatchIndex = getBestLabelMatchIndex(format, parameters.preferredVideoLabels);
+      usesPrimaryOrFallbackDecoder =
+          decoderSupport == RendererCapabilities.DECODER_SUPPORT_PRIMARY
+              || decoderSupport == RendererCapabilities.DECODER_SUPPORT_FALLBACK_MIMETYPE;
+      usesPrimaryDecoder = decoderSupport == RendererCapabilities.DECODER_SUPPORT_PRIMARY;
       usesHardwareAcceleration =
           RendererCapabilities.getHardwareAccelerationSupport(formatSupport)
               == RendererCapabilities.HARDWARE_ACCELERATION_SUPPORTED;
-      codecPreferenceScore = getVideoCodecPreferenceScore(format.sampleMimeType);
+      this.resolvedMimeType = resolvedMimeType;
+      codecPreferenceScore = getVideoCodecPreferenceScore(resolvedMimeType);
+      isHdr = usesPrimaryDecoder && ColorInfo.isTransferHdr(format.colorInfo);
       selectionEligibility = evaluateSelectionEligibility(formatSupport, requiredAdaptiveSupport);
     }
 
@@ -3912,9 +4186,9 @@ public class DefaultTrackSelector extends MappingTrackSelector
     @Override
     public boolean isCompatibleForAdaptationWith(VideoTrackInfo otherTrack) {
       return (allowMixedMimeTypes
-              || Objects.equals(format.sampleMimeType, otherTrack.format.sampleMimeType))
+              || Objects.equals(this.resolvedMimeType, otherTrack.resolvedMimeType))
           && (parameters.allowVideoMixedDecoderSupportAdaptiveness
-              || (this.usesPrimaryDecoder == otherTrack.usesPrimaryDecoder
+              || (this.usesPrimaryOrFallbackDecoder == otherTrack.usesPrimaryOrFallbackDecoder
                   && this.usesHardwareAcceleration == otherTrack.usesHardwareAcceleration));
     }
 
@@ -3953,6 +4227,10 @@ public class DefaultTrackSelector extends MappingTrackSelector
                   Ordering.natural().reverse())
               .compare(info1.preferredLanguageScore, info2.preferredLanguageScore)
               .compare(info1.preferredRoleFlagsScore, info2.preferredRoleFlagsScore)
+              .compare(
+                  info1.preferredLabelMatchIndex,
+                  info2.preferredLabelMatchIndex,
+                  Ordering.natural().reverse())
               // 2. Compare match with implicit content preferences set by the media.
               .compareFalseFirst(info1.hasMainOrNoRoleFlag, info2.hasMainOrNoRoleFlag)
               .compare(info1.selectedAudioLanguageScore, info2.selectedAudioLanguageScore)
@@ -3966,12 +4244,9 @@ public class DefaultTrackSelector extends MappingTrackSelector
                   info2.preferredMimeTypeMatchIndex,
                   Ordering.natural().reverse())
               // 5. Compare match with renderer capability preferences.
-              .compareFalseFirst(info1.usesPrimaryDecoder, info2.usesPrimaryDecoder)
+              .compareFalseFirst(
+                  info1.usesPrimaryOrFallbackDecoder, info2.usesPrimaryOrFallbackDecoder)
               .compareFalseFirst(info1.usesHardwareAcceleration, info2.usesHardwareAcceleration);
-
-      if (info1.usesPrimaryDecoder && info1.usesHardwareAcceleration) {
-        chain = chain.compare(info1.codecPreferenceScore, info2.codecPreferenceScore);
-      }
       return chain.result();
     }
 
@@ -3993,8 +4268,17 @@ public class DefaultTrackSelector extends MappingTrackSelector
         comparisonChain =
             comparisonChain.compare(info1.bitrate, info2.bitrate, FORMAT_VALUE_ORDERING.reverse());
       }
-      return comparisonChain
-          .compare(info1.pixelCount, info2.pixelCount, qualityOrdering)
+      ComparisonChain chain =
+          comparisonChain
+              .compareFalseFirst(info1.isHdr, info2.isHdr)
+              .compare(info1.pixelCount, info2.pixelCount, qualityOrdering);
+
+      if (info1.usesPrimaryOrFallbackDecoder && info1.usesHardwareAcceleration) {
+        chain = chain.compare(info1.codecPreferenceScore, info2.codecPreferenceScore);
+      }
+
+      return chain
+          .compareFalseFirst(info1.usesPrimaryDecoder, info2.usesPrimaryDecoder)
           .compare(info1.bitrate, info2.bitrate, qualityOrdering)
           .result();
     }
@@ -4056,6 +4340,7 @@ public class DefaultTrackSelector extends MappingTrackSelector
     private final int preferredLanguageScore;
     private final int preferredLanguageIndex;
     private final int preferredRoleFlagsScore;
+    private final int preferredLabelMatchIndex;
     private final boolean allowMixedMimeTypes;
     private final boolean hasMainOrNoRoleFlag;
     private final int localeLanguageMatchIndex;
@@ -4112,6 +4397,7 @@ public class DefaultTrackSelector extends MappingTrackSelector
       preferredLanguageScore = bestLanguageScore;
       preferredRoleFlagsScore =
           getRoleFlagMatchScore(format.roleFlags, parameters.preferredAudioRoleFlags);
+      preferredLabelMatchIndex = getBestLabelMatchIndex(format, parameters.preferredAudioLabels);
       hasMainOrNoRoleFlag = format.roleFlags == 0 || (format.roleFlags & C.ROLE_FLAG_MAIN) != 0;
       isDefaultSelectionFlag = (format.selectionFlags & C.SELECTION_FLAG_DEFAULT) != 0;
       isObjectBasedAudio = isObjectBasedAudio(format);
@@ -4204,6 +4490,10 @@ public class DefaultTrackSelector extends MappingTrackSelector
                   Ordering.natural().reverse())
               .compare(this.preferredLanguageScore, other.preferredLanguageScore)
               .compare(this.preferredRoleFlagsScore, other.preferredRoleFlagsScore)
+              .compare(
+                  this.preferredLabelMatchIndex,
+                  other.preferredLabelMatchIndex,
+                  Ordering.natural().reverse())
               // 2. Compare match with implicit content preferences set by the media or the system.
               .compareFalseFirst(this.isDefaultSelectionFlag, other.isDefaultSelectionFlag)
               .compareFalseFirst(this.hasMainOrNoRoleFlag, other.hasMainOrNoRoleFlag)
@@ -4306,6 +4596,7 @@ public class DefaultTrackSelector extends MappingTrackSelector
     private final int preferredLanguageIndex;
     private final int preferredLanguageScore;
     private final int preferredRoleFlagsScore;
+    private final int preferredLabelMatchIndex;
     private final int selectedAudioLanguageScore;
     private final boolean hasCaptionRoleFlags;
 
@@ -4354,6 +4645,7 @@ public class DefaultTrackSelector extends MappingTrackSelector
       preferredRoleFlagsScore = getRoleFlagMatchScore(format.roleFlags, preferredRoleFlags);
       hasCaptionRoleFlags =
           (format.roleFlags & (C.ROLE_FLAG_CAPTION | C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND)) != 0;
+      preferredLabelMatchIndex = getBestLabelMatchIndex(format, parameters.preferredTextLabels);
       boolean selectedAudioLanguageUndetermined =
           normalizeUndeterminedLanguageToNull(selectedAudioLanguage) == null;
       selectedAudioLanguageScore =
@@ -4361,8 +4653,11 @@ public class DefaultTrackSelector extends MappingTrackSelector
       boolean isWithinConstraints =
           preferredLanguageScore > 0
               || (parameters.preferredTextLanguages.isEmpty() && preferredRoleFlagsScore > 0)
+              || (parameters.preferredTextLanguages.isEmpty()
+                  && preferredLabelMatchIndex != Integer.MAX_VALUE)
               || isDefault
-              || (isForced && selectedAudioLanguageScore > 0);
+              || (isForced && selectedAudioLanguageScore > 0)
+              || parameters.selectTextByDefault;
       selectionEligibility =
           isFormatSupported(trackFormatSupport, parameters.exceedRendererCapabilitiesIfNecessary)
                   && isWithinConstraints
@@ -4399,6 +4694,10 @@ public class DefaultTrackSelector extends MappingTrackSelector
                   Ordering.natural().reverse())
               .compare(this.preferredLanguageScore, other.preferredLanguageScore)
               .compare(this.preferredRoleFlagsScore, other.preferredRoleFlagsScore)
+              .compare(
+                  this.preferredLabelMatchIndex,
+                  other.preferredLabelMatchIndex,
+                  Ordering.natural().reverse())
               // 2. Compare match with implicit content preferences set by the media.
               .compareFalseFirst(this.isDefault, other.isDefault)
               .compare(
@@ -4491,110 +4790,6 @@ public class DefaultTrackSelector extends MappingTrackSelector
           .compareFalseFirst(this.isWithinRendererCapabilities, other.isWithinRendererCapabilities)
           .compareFalseFirst(this.isDefault, other.isDefault)
           .result();
-    }
-  }
-
-  /**
-   * Wraps the {@link Spatializer} in order to encapsulate its APIs within an inner class, to avoid
-   * runtime linking on devices with {@code API < 32}.
-   */
-  @RequiresApi(32)
-  private static class SpatializerWrapperV32 {
-
-    @Nullable private final Spatializer spatializer;
-    private final boolean spatializationSupported;
-    @Nullable private final Handler handler;
-    @Nullable private final Spatializer.OnSpatializerStateChangedListener listener;
-
-    public SpatializerWrapperV32(
-        @Nullable Context context,
-        DefaultTrackSelector defaultTrackSelector,
-        @Nullable Boolean deviceIsTv) {
-      @Nullable
-      AudioManager audioManager =
-          context == null ? null : AudioManagerCompat.getAudioManager(context);
-      if (audioManager == null || (deviceIsTv != null && deviceIsTv)) {
-        spatializer = null;
-        spatializationSupported = false;
-        handler = null;
-        listener = null;
-        return;
-      }
-      this.spatializer = audioManager.getSpatializer();
-      this.spatializationSupported =
-          spatializer.getImmersiveAudioLevel() != Spatializer.SPATIALIZER_IMMERSIVE_LEVEL_NONE;
-      this.listener =
-          new Spatializer.OnSpatializerStateChangedListener() {
-            @Override
-            public void onSpatializerEnabledChanged(Spatializer spatializer, boolean enabled) {
-              defaultTrackSelector.maybeInvalidateForAudioChannelCountConstraints();
-            }
-
-            @Override
-            public void onSpatializerAvailableChanged(Spatializer spatializer, boolean available) {
-              defaultTrackSelector.maybeInvalidateForAudioChannelCountConstraints();
-            }
-          };
-      this.handler = new Handler(checkStateNotNull(Looper.myLooper()));
-      spatializer.addOnSpatializerStateChangedListener(handler::post, listener);
-    }
-
-    public boolean isSpatializationSupported() {
-      return spatializationSupported;
-    }
-
-    public boolean isAvailable() {
-      return checkNotNull(spatializer).isAvailable();
-    }
-
-    public boolean isEnabled() {
-      return checkNotNull(spatializer).isEnabled();
-    }
-
-    public boolean canBeSpatialized(AudioAttributes audioAttributes, Format format) {
-      int linearChannelCount;
-      if (Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_E_AC3_JOC)) {
-        // For E-AC3 JOC, the format is object based. When the channel count is 16, this maps to 12
-        // linear channels and the rest are used for objects. See
-        // https://github.com/google/ExoPlayer/pull/10322#discussion_r895265881
-        linearChannelCount = format.channelCount == 16 ? 12 : format.channelCount;
-      } else if (Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_IAMF)) {
-        // IAMF with no channel count specified, assume 5.1 channels. This depends on
-        // IamfDecoder.SPATIALIZED_OUTPUT_LAYOUT being set to AudioFormat.CHANNEL_OUT_5POINT1. Any
-        // changes to that constant will require updates to this logic.
-        linearChannelCount = format.channelCount == Format.NO_VALUE ? 6 : format.channelCount;
-      } else if (Objects.equals(format.sampleMimeType, MimeTypes.AUDIO_AC4)) {
-        // For AC-4 level 3 or level 4, the format may be object based. When the channel count is
-        // 18 (level 3 17.1 OBI) or 21 (level 4 20.1 OBI), it is mapped to 24 linear channels (some
-        // channels are used for metadata transfer).
-        linearChannelCount =
-            (format.channelCount == 18 || format.channelCount == 21) ? 24 : format.channelCount;
-      } else {
-        linearChannelCount = format.channelCount;
-      }
-
-      int channelConfig = Util.getAudioTrackChannelConfig(linearChannelCount);
-      if (channelConfig == AudioFormat.CHANNEL_INVALID) {
-        return false;
-      }
-      AudioFormat.Builder builder =
-          new AudioFormat.Builder()
-              .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-              .setChannelMask(channelConfig);
-      if (format.sampleRate != Format.NO_VALUE) {
-        builder.setSampleRate(format.sampleRate);
-      }
-      return checkNotNull(spatializer)
-          .canBeSpatialized(
-              audioAttributes.getAudioAttributesV21().audioAttributes, builder.build());
-    }
-
-    public void release() {
-      if (spatializer == null || listener == null || handler == null) {
-        return;
-      }
-      spatializer.removeOnSpatializerStateChangedListener(listener);
-      handler.removeCallbacksAndMessages(/* token= */ null);
     }
   }
 }

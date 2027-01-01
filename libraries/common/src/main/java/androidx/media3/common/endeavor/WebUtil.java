@@ -29,9 +29,6 @@ public class WebUtil {
   public static final long TIMEOUT_MS = 6000;
   public static final long MANIFEST_LOAD_UNTIL_MS = 36000;
 
-  public static final float LOW_LATENCY_MIN_PLAYBACK_SPEED = 0.90f;
-  public static final float LOW_LATENCY_MAX_PLAYBACK_SPEED = 1.15f;
-
   public static String emptyIfNull(String str) {
     return str == null ? "" : str;
   }
@@ -124,7 +121,7 @@ public class WebUtil {
       AsyncLoader loader = asyncPost(token, null);
       try {
         authorization = loader.get(5, TimeUnit.SECONDS);
-        Log.d(TAG, "drmSession loadToken, [" + token + "] - " + authorization);
+        Log.d(TAG, "drmSession loadToken, [" + token + "]");
       } catch (Exception e) {
         Log.e(TAG, "drmSession loadToken fail, [" + token + "]  - " + e);
       }

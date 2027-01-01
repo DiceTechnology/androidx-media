@@ -141,22 +141,6 @@ public interface ExoTrackSelection extends TrackSelection {
   @Nullable
   Object getSelectionData();
 
-  // Two-phase switch, mainly for AdaptiveTrackSelection
-
-  /**
-   * Use two phase switch or not. For example, when we start switching because of bandwidth,
-   * we will really complete the switching only when some conditions are met.
-   */
-  default void useTwoPhaseSwitch() {}
-
-  /** Returns the index in the track group of the individual selecting track. */
-  default int getSelectingIndexInTrackGroup() {
-    return getSelectedIndexInTrackGroup();
-  }
-
-  /** Complete the switching. */
-  default void completeTwoPhaseSwitch() {}
-
   // Adaptation.
 
   /**
@@ -315,6 +299,12 @@ public interface ExoTrackSelection extends TrackSelection {
    *     android.os.SystemClock#elapsedRealtime()}.
    */
   boolean isTrackExcluded(int index, long nowMs);
+
+  /**
+   * Clears the existing track exclusions. The excluded tracks will be eligible for selection from
+   * the next call to {@link #updateSelectedTrack(long, long, long, List, MediaChunkIterator[])}.
+   */
+  default void clearTrackExclusions() {}
 
   /**
    * Returns the most recent bitrate estimate utilised for track selection.

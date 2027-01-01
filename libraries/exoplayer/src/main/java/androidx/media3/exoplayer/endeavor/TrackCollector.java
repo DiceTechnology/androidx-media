@@ -7,7 +7,6 @@ import androidx.media3.common.Format;
 import androidx.media3.common.Metadata;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.endeavor.SlidingCounter;
-import androidx.media3.common.endeavor.TrackSwitcher;
 import androidx.media3.common.endeavor.WebUtil;
 import androidx.media3.common.util.Log;
 import androidx.media3.exoplayer.source.TrackGroupArray;
@@ -22,10 +21,7 @@ import java.util.Map;
 
 public class TrackCollector {
 
-  public static final long debug_switch_ms = 0; // 0, 45000
-
   private final SlidingCounter counter;
-  private final TrackSwitcher switcher;
   private final TrackSelector callback;
   private final Map<Format, Long> excludeUntilTimes = new HashMap<>();
 
@@ -35,12 +31,14 @@ public class TrackCollector {
   private Format videoSelectedFormat; // only used to init the selected index.
   private String preferredAudioName;
   private String preferredTextName;
+  // The languages used to find the preferred names, a change means to find the names again.
+  private ImmutableList<String> preferredAudioLanguages;
+  private ImmutableList<String> preferredTextLanguages;
 
   private MappingTrackSelector.MappedTrackInfo mappedTrackInfo;
 
   public TrackCollector(TrackSelector callback) {
     this.counter = new SlidingCounter(10, 60000);
-    this.switcher = (debug_switch_ms > 0 ? new TrackSwitcher(debug_switch_ms) : null);
     this.callback = callback;
   }
 
@@ -76,7 +74,9 @@ public class TrackCollector {
         if (overrideDefinitions[i] != null) {
           Format format = overrideDefinitions[i].group.getFormat(overrideDefinitions[i].tracks[0]);
           preferredAudioName = getFormatName(format);
-        } else if (preferredAudioName == null) {
+        } else if (preferredAudioName == null
+            || !parameters.preferredAudioLanguages.equals(preferredAudioLanguages)) {
+          preferredAudioLanguages = parameters.preferredAudioLanguages;
           preferredAudioName = getParametersPreferred(trackGroups, parameters.preferredAudioLanguages);
           if (preferredAudioName == null) {
             preferredAudioName = getDefaultPreferred(trackGroups);
@@ -87,7 +87,9 @@ public class TrackCollector {
         if (overrideDefinitions[i] != null) {
           Format format = overrideDefinitions[i].group.getFormat(overrideDefinitions[i].tracks[0]);
           preferredTextName = getFormatName(format);
-        } else if (preferredTextName == null) {
+        } else if (preferredTextName == null
+            || !parameters.preferredTextLanguages.equals(preferredTextLanguages)) {
+          preferredTextLanguages = parameters.preferredTextLanguages;
           TrackGroupArray trackGroups = mappedTrackInfo.getTrackGroups(i);
           preferredTextName = getParametersPreferred(trackGroups, parameters.preferredTextLanguages);
           if (preferredTextName == null) {
@@ -113,14 +115,9 @@ public class TrackCollector {
     return noGroupConstraint;
   }
 
-  public TrackSwitcher getTrackSwitcher() {
-    return switcher;
-  }
-
   // Set the video selection.
   public void setVideoTrackSelection(ExoTrackSelection videoTrackSelection) {
     this.videoTrackSelection = videoTrackSelection;
-    setSwitcherTrackCount(videoTrackSelection);
   }
 
   // Get the selected format of video selection, to init the selected index.
@@ -150,7 +147,6 @@ public class TrackCollector {
           if (videoTrackSelection != null) {
             rendererTrackSelections[i] = videoTrackSelection;
           }
-          setSwitcherTrackCount(rendererTrackSelections[i]);
         } else if (mappedTrackInfo.getRendererType(i) == C.TRACK_TYPE_AUDIO) {
           // Update the preferred audio name to current selected.
           preferredAudioName = getFormatName(rendererTrackSelections[i].getSelectedFormat());
@@ -165,12 +161,6 @@ public class TrackCollector {
 
     videoTrackSelection = null;
     videoSelectedFormat = null;
-  }
-
-  private void setSwitcherTrackCount(ExoTrackSelection trackSelection) {
-    if (switcher != null && trackSelection != null) {
-      switcher.setTrackCount(trackSelection.length());
-    }
   }
 
   // May need to reselect tracks because the audio group constraint is changed.
@@ -196,7 +186,7 @@ public class TrackCollector {
     }
 
     Log.i(WebUtil.DEBUG, "reselectTracks for group constraint");
-    callback.invalidate();
+    callback.invalidate(/* parameters= */ null);
   }
 
   // Notify the exclude event to update the exclude list for global.

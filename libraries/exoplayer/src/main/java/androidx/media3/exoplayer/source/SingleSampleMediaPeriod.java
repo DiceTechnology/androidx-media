@@ -15,12 +15,13 @@
  */
 package androidx.media3.exoplayer.source;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.TrackGroup;
-import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.Util;
@@ -206,19 +207,17 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   public void onLoadStarted(
       SourceLoadable loadable, long elapsedRealtimeMs, long loadDurationMs, int retryCount) {
     StatsDataSource dataSource = loadable.dataSource;
-    LoadEventInfo loadEventInfo =
-        retryCount == 0
-            ? new LoadEventInfo(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
-            : new LoadEventInfo(
-                loadable.loadTaskId,
-                loadable.dataSpec,
-                dataSource.getLastOpenedUri(),
-                dataSource.getLastResponseHeaders(),
-                elapsedRealtimeMs,
-                loadDurationMs,
-                dataSource.getBytesRead());
+    LoadEventInfo.Builder loadEventInfo =
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs);
+    if (retryCount != 0) {
+      loadEventInfo
+          .setUri(dataSource.getLastOpenedUri())
+          .setResponseHeaders(dataSource.getLastResponseHeaders())
+          .setLoadDurationMs(loadDurationMs)
+          .setBytesLoaded(dataSource.getBytesRead());
+    }
     eventDispatcher.loadStarted(
-        loadEventInfo,
+        loadEventInfo.build(),
         C.DATA_TYPE_MEDIA,
         C.TRACK_TYPE_UNKNOWN,
         format,
@@ -233,18 +232,16 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
   public void onLoadCompleted(
       SourceLoadable loadable, long elapsedRealtimeMs, long loadDurationMs) {
     sampleSize = (int) loadable.dataSource.getBytesRead();
-    sampleData = Assertions.checkNotNull(loadable.sampleData);
+    sampleData = checkNotNull(loadable.sampleData);
     loadingFinished = true;
     StatsDataSource dataSource = loadable.dataSource;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            dataSource.getLastOpenedUri(),
-            dataSource.getLastResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            sampleSize);
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(dataSource.getLastOpenedUri())
+            .setResponseHeaders(dataSource.getLastResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(sampleSize)
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     eventDispatcher.loadCompleted(
         loadEventInfo,
@@ -262,14 +259,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       SourceLoadable loadable, long elapsedRealtimeMs, long loadDurationMs, boolean released) {
     StatsDataSource dataSource = loadable.dataSource;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            dataSource.getLastOpenedUri(),
-            dataSource.getLastResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            dataSource.getBytesRead());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(dataSource.getLastOpenedUri())
+            .setResponseHeaders(dataSource.getLastResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(dataSource.getBytesRead())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     eventDispatcher.loadCanceled(
         loadEventInfo,
@@ -291,14 +286,12 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       int errorCount) {
     StatsDataSource dataSource = loadable.dataSource;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            dataSource.getLastOpenedUri(),
-            dataSource.getLastResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            dataSource.getBytesRead());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(dataSource.getLastOpenedUri())
+            .setResponseHeaders(dataSource.getLastResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(dataSource.getBytesRead())
+            .build();
     MediaLoadData mediaLoadData =
         new MediaLoadData(
             C.DATA_TYPE_MEDIA,
@@ -394,7 +387,7 @@ import org.checkerframework.checker.nullness.qual.MonotonicNonNull;
       if (!loadingFinished) {
         return C.RESULT_NOTHING_READ;
       }
-      Assertions.checkNotNull(sampleData);
+      checkNotNull(sampleData);
 
       buffer.addFlag(C.BUFFER_FLAG_KEY_FRAME);
       buffer.timeUs = 0;

@@ -19,6 +19,12 @@
   void onImageAvailable(long, android.graphics.Bitmap);
 }
 
+-keepnames class androidx.media3.transformer.CompositionPlayer {}
+-keepclassmembers class androidx.media3.transformer.CompositionPlayer {
+  void setScrubbingModeEnabled(boolean);
+  boolean isScrubbingModeEnabled();
+}
+
 # Constructor method accessed via reflection in TrackSelectionDialogBuilder
 -dontnote androidx.appcompat.app.AlertDialog.Builder
 -keepclassmembers class androidx.appcompat.app.AlertDialog$Builder {
@@ -59,7 +65,15 @@
 -keepnames class es.androidx.media3.exoplayer.ExoPlayer {}
 -keepclassmembers class es.androidx.media3.exoplayer.ExoPlayer {
   void setImageOutput(es.androidx.media3.exoplayer.image.ImageOutput);
+  void setScrubbingModeEnabled(boolean);
+  boolean isScrubbingModeEnabled();
 }
 -keepclasseswithmembers class es.androidx.media3.exoplayer.image.ImageOutput {
   void onImageAvailable(long, android.graphics.Bitmap);
+}
+
+-keepnames class es.androidx.media3.transformer.CompositionPlayer {}
+-keepclassmembers class es.androidx.media3.transformer.CompositionPlayer {
+  void setScrubbingModeEnabled(boolean);
+  boolean isScrubbingModeEnabled();
 }

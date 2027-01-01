@@ -15,15 +15,21 @@
  */
 package androidx.media3.exoplayer.audio;
 
+import static androidx.media3.common.util.Util.msToUs;
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.when;
+import static org.robolectric.Shadows.shadowOf;
 
 import android.media.AudioFormat;
+import android.media.AudioTimestamp;
 import android.media.AudioTrack;
+import android.os.SystemClock;
 import androidx.media3.common.AudioAttributes;
 import androidx.media3.common.C;
 import androidx.media3.common.util.Util;
@@ -31,15 +37,18 @@ import androidx.media3.test.utils.FakeClock;
 import androidx.test.ext.junit.runners.AndroidJUnit4;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
-import org.junit.Before;
+import java.util.concurrent.TimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicLong;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 
 /** Unit tests for {@link AudioTrackPositionTracker}. */
 @RunWith(AndroidJUnit4.class)
 public class AudioTrackPositionTrackerTest {
+  private static final long LARGE_WRITTEN_FRAMES = 1_000_000_000L;
   private static final android.media.AudioAttributes AUDIO_ATTRIBUTES =
-      AudioAttributes.DEFAULT.getAudioAttributesV21().audioAttributes;
+      AudioAttributes.DEFAULT.getPlatformAudioAttributes();
   private static final int BYTES_PER_FRAME_16_BIT = 2;
   private static final int CHANNEL_COUNT_STEREO = 2;
   private static final int OUTPUT_PCM_FRAME_SIZE =
@@ -53,58 +62,55 @@ public class AudioTrackPositionTrackerTest {
   private static final AudioFormat AUDIO_FORMAT =
       Util.getAudioFormat(
           SAMPLE_RATE, Util.getAudioTrackChannelConfig(CHANNEL_COUNT_STEREO), C.ENCODING_PCM_16BIT);
+  private static final long DEFAULT_TIMEOUT_MS = 10_000;
 
-  private final AudioTrackPositionTracker audioTrackPositionTracker =
-      new AudioTrackPositionTracker(mock(AudioTrackPositionTracker.Listener.class));
-  private final AudioTrack audioTrack = createDefaultAudioTrack();
   private final FakeClock clock =
       new FakeClock(/* initialTimeMs= */ START_TIME_MS, /* isAutoAdvancing= */ true);
-
-  @Before
-  public void setUp() {
-    audioTrackPositionTracker.setClock(clock);
-  }
+  private final AudioTrack audioTrack = createDefaultAudioTrack();
 
   @Test
   public void
       getCurrentPositionUs_withoutExpectRawPlaybackHeadReset_returnsPositionWithWrappedValue() {
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     audioTrackPositionTracker.start();
     audioTrack.play();
     // Advance and write to audio track at least twice to move rawHeadPosition past wrap point.
     for (int i = 0; i < 2; i++) {
       writeBytesAndAdvanceTime(audioTrack);
-      audioTrackPositionTracker.getCurrentPositionUs();
+      long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
     }
 
     // Reset audio track and write bytes to simulate position overflow.
     audioTrack.flush();
     writeBytesAndAdvanceTime(audioTrack);
 
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isGreaterThan(4294967296L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isGreaterThan(4294967296L);
   }
 
   @Test
   public void getCurrentPositionUs_withExpectRawPlaybackHeadReset_returnsAccumulatedPosition() {
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     audioTrackPositionTracker.start();
     audioTrack.play();
     // Advance and write to audio track at least twice to move rawHeadPosition past wrap point.
     for (int i = 0; i < 2; i++) {
       writeBytesAndAdvanceTime(audioTrack);
-      audioTrackPositionTracker.getCurrentPositionUs();
+      long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
     }
 
     // Reset audio track to simulate track reuse and transition.
@@ -114,30 +120,33 @@ public class AudioTrackPositionTrackerTest {
     writeBytesAndAdvanceTime(audioTrack);
 
     // Expected position is msToUs(# of writes)*TIME_TO_ADVANCE_MS.
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isEqualTo(3000000L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isEqualTo(3000000L);
   }
 
   @Test
   public void getCurrentPositionUs_withExpectPositionResetThenPause_returnsCorrectPosition() {
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     audioTrackPositionTracker.start();
     audioTrack.play();
     // Advance and write to audio track at least twice to move rawHeadPosition past wrap point.
     for (int i = 0; i < 2; i++) {
       writeBytesAndAdvanceTime(audioTrack);
-      audioTrackPositionTracker.getCurrentPositionUs();
+      long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
     }
     // Reset audio track to simulate track transition and set tracker to expect playback head reset.
     audioTrack.flush();
     audioTrackPositionTracker.expectRawPlaybackHeadReset();
     writeBytesAndAdvanceTime(audioTrack);
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isEqualTo(3000000L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isEqualTo(3000000L);
 
     // Pause tracker, pause audio track, and advance time to test that position does not change
     // during pause
@@ -146,86 +155,83 @@ public class AudioTrackPositionTrackerTest {
     clock.advanceTime(TIME_TO_ADVANCE_MS);
 
     // Expected position is msToUs(# of writes)*TIME_TO_ADVANCE_MS.
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isEqualTo(3000000L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isEqualTo(3000000L);
   }
 
   @Test
-  public void getCurrentPositionUs_withSetAudioTrackResettingSumPosition_returnsCorrectPosition() {
-    AudioTrack audioTrack1 = createDefaultAudioTrack();
-    AudioTrack audioTrack2 = createDefaultAudioTrack();
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack1,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+  public void getCurrentPositionUs_withAudioTrackFlushAndResettingTracker_returnsCorrectPosition() {
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     audioTrackPositionTracker.start();
-    audioTrack1.play();
+    audioTrack.play();
     // Advance and write to audio track at least twice to move rawHeadPosition past wrap point.
     for (int i = 0; i < 2; i++) {
-      writeBytesAndAdvanceTime(audioTrack1);
-      audioTrackPositionTracker.getCurrentPositionUs();
+      writeBytesAndAdvanceTime(audioTrack);
+      long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
     }
     // Reset audio track and set tracker to expect playback head reset to simulate track transition.
-    audioTrack1.flush();
+    audioTrack.flush();
     audioTrackPositionTracker.expectRawPlaybackHeadReset();
-    writeBytesAndAdvanceTime(audioTrack1);
+    writeBytesAndAdvanceTime(audioTrack);
     // Test for correct setup with current position being accumulated position.
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isEqualTo(3000000L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isEqualTo(3000000L);
 
     // Set new audio track and reset position tracker to simulate transition to new AudioTrack.
+    audioTrack.flush();
     audioTrackPositionTracker.reset();
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack2,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
-    audioTrackPositionTracker.start();
-    audioTrack2.play();
-    writeBytesAndAdvanceTime(audioTrack2);
+    audioTrack.play();
+    writeBytesAndAdvanceTime(audioTrack);
 
     // Expected position is msToUs(1 write)*TIME_TO_ADVANCE_MS.
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isEqualTo(1000000L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isEqualTo(1000000L);
   }
 
   @Test
-  public void getCurrentPositionUs_withSetAudioTrackResetsExpectPosition_returnsWrappedValue() {
+  public void getCurrentPositionUs_withoutAudioTrackResetsExpectPosition_returnsWrappedValue() {
     // Set tracker to expect playback head reset to simulate expected track transition.
-    audioTrackPositionTracker.expectRawPlaybackHeadReset();
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     audioTrackPositionTracker.start();
     audioTrack.play();
 
     // Advance and write to audio track at least twice to move rawHeadPosition past wrap point.
     for (int i = 0; i < 2; i++) {
       writeBytesAndAdvanceTime(audioTrack);
-      audioTrackPositionTracker.getCurrentPositionUs();
+      long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
     }
     // Reset audio track and write bytes to simulate position overflow.
     audioTrack.flush();
     writeBytesAndAdvanceTime(audioTrack);
 
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isGreaterThan(4294967296L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isGreaterThan(4294967296L);
   }
 
   @Test
   public void getCurrentPositionUs_afterHandleEndOfStreamWithPause_returnsCorrectPosition() {
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     audioTrackPositionTracker.start();
     audioTrack.play();
     for (int i = 0; i < 2; i++) {
@@ -238,18 +244,20 @@ public class AudioTrackPositionTrackerTest {
     // Advance time during paused state.
     clock.advanceTime(2_000L);
 
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isEqualTo(2_000_000L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isEqualTo(2_000_000L);
   }
 
   @Test
   public void getCurrentPositionUs_afterHandleEndOfStreamWithPausePlay_returnsCorrectPosition() {
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     audioTrackPositionTracker.start();
     audioTrack.play();
     for (int i = 0; i < 2; i++) {
@@ -265,21 +273,21 @@ public class AudioTrackPositionTrackerTest {
     audioTrackPositionTracker.start();
     audioTrack.play();
 
-    assertThat(audioTrackPositionTracker.getCurrentPositionUs()).isEqualTo(2_000_000L);
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isEqualTo(2_000_000L);
   }
 
   @Test
   public void onPositionAdvancing_isTriggeredWhenPlaying() {
     AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
-    AudioTrackPositionTracker audioTrackPositionTracker = new AudioTrackPositionTracker(listener);
-    audioTrackPositionTracker.setClock(clock);
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            listener,
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     // Start the tracker to set the initial position for advancing check.
     audioTrackPositionTracker.start();
     audioTrack.play();
@@ -287,7 +295,7 @@ public class AudioTrackPositionTrackerTest {
     writeBytesAndAdvanceTime(audioTrack);
 
     // Call getCurrentPositionUs() to request an update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
 
     verify(listener).onPositionAdvancing(anyLong());
   }
@@ -295,15 +303,14 @@ public class AudioTrackPositionTrackerTest {
   @Test
   public void onPositionAdvancing_isNotTriggeredWhenPaused() {
     AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
-    AudioTrackPositionTracker audioTrackPositionTracker = new AudioTrackPositionTracker(listener);
-    audioTrackPositionTracker.setClock(clock);
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            listener,
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     // Start the tracker to set the initial position for advancing check.
     audioTrackPositionTracker.start();
     audioTrack.play();
@@ -314,7 +321,7 @@ public class AudioTrackPositionTrackerTest {
     audioTrack.pause();
 
     // Call getCurrentPositionUs() while stopped to request an update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
 
     verify(listener, never()).onPositionAdvancing(anyLong());
   }
@@ -322,35 +329,34 @@ public class AudioTrackPositionTrackerTest {
   @Test
   public void onPositionAdvancing_isTriggeredAgainAfterPauseAndResume() {
     AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
-    AudioTrackPositionTracker audioTrackPositionTracker = new AudioTrackPositionTracker(listener);
-    audioTrackPositionTracker.setClock(clock);
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            listener,
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     // Start the tracker to set the initial position for advancing check.
     audioTrackPositionTracker.start();
     audioTrack.play();
     // Write data to advance the position.
     writeBytesAndAdvanceTime(audioTrack);
     // Call getCurrentPositionUs() to request an initial update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
 
     // Pause the tracker and audio track.
     audioTrackPositionTracker.pause();
     audioTrack.pause();
     // Call getCurrentPositionUs() while paused to request an update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
     // Write some more data to advance the position again.
     writeBytesAndAdvanceTime(audioTrack);
     // Start the tracker again.
     audioTrackPositionTracker.start();
     audioTrack.play();
     // Call getCurrentPositionUs() to request another update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
 
     verify(listener, times(2)).onPositionAdvancing(anyLong());
   }
@@ -358,15 +364,14 @@ public class AudioTrackPositionTrackerTest {
   @Test
   public void onPositionAdvancing_isTriggeredWhenStopped() {
     AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
-    AudioTrackPositionTracker audioTrackPositionTracker = new AudioTrackPositionTracker(listener);
-    audioTrackPositionTracker.setClock(clock);
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            listener,
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     // Start the tracker to set the initial position for advancing check.
     audioTrackPositionTracker.start();
     audioTrack.play();
@@ -378,7 +383,7 @@ public class AudioTrackPositionTrackerTest {
     verify(listener, never()).onPositionAdvancing(anyLong());
 
     // Call getCurrentPositionUs() while the track is stopped to request an update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
 
     verify(listener).onPositionAdvancing(anyLong());
   }
@@ -386,15 +391,14 @@ public class AudioTrackPositionTrackerTest {
   @Test
   public void onPositionAdvancing_isTriggeredAgainAfterStoppedPauseAndResume() {
     AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
-    AudioTrackPositionTracker audioTrackPositionTracker = new AudioTrackPositionTracker(listener);
-    audioTrackPositionTracker.setClock(clock);
-    audioTrackPositionTracker.setAudioTrack(
-        audioTrack,
-        /* isPassthrough= */ false,
-        C.ENCODING_PCM_16BIT,
-        OUTPUT_PCM_FRAME_SIZE,
-        MIN_BUFFER_SIZE,
-        /* enableOnAudioPositionAdvancingFix= */ true);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            listener,
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
     // Start the tracker to set the initial position for advancing check.
     audioTrackPositionTracker.start();
     audioTrack.play();
@@ -404,18 +408,432 @@ public class AudioTrackPositionTrackerTest {
     audioTrackPositionTracker.handleEndOfStream(/* writtenFrames= */ SAMPLE_RATE);
     audioTrack.stop();
     // Call getCurrentPositionUs() to request an initial update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    long unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
 
     // Pause the tracker.
     audioTrackPositionTracker.pause();
     // Call getCurrentPositionUs() while paused to request an update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
     // Start the tracker again.
     audioTrackPositionTracker.start();
     // Call getCurrentPositionUs() to request another update.
-    audioTrackPositionTracker.getCurrentPositionUs();
+    unused = audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
 
     verify(listener, times(2)).onPositionAdvancing(anyLong());
+  }
+
+  @Test
+  public void getCurrentPositionUs_beforeHandleEndOfStream_returnsCorrectValue()
+      throws TimeoutException {
+    shadowOf(audioTrack).setLatency(200);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
+    audioTrackPositionTracker.start();
+    audioTrack.play();
+    for (int i = 0; i < 3; i++) {
+      writeBytesAndAdvanceTime(audioTrack);
+    }
+
+    // Position should be less than the total duration. The written bytes have been fully played out
+    // from the platform, but the output device hasn't played out them due to the latency.
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isLessThan(3_000_000);
+    // Position should finally catch up as the clock advancement should cover the latency of the
+    // bytes being played out at the output device.
+    assertSmoothlyIncrementsCurrentPositionUntilDuration(
+        audioTrackPositionTracker, /* durationUs= */ 3_000_000, /* timeToAdvanceMs= */ 100);
+  }
+
+  @Test
+  public void hasPendingData_afterHandleEndOfStream_returnsCorrectValue() throws TimeoutException {
+    shadowOf(audioTrack).setLatency(200);
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
+    audioTrackPositionTracker.start();
+    audioTrack.play();
+    for (int i = 0; i < 3; i++) {
+      writeBytesAndAdvanceTime(audioTrack);
+    }
+
+    audioTrackPositionTracker.handleEndOfStream(132_300L);
+
+    // Position should be less than the total duration. The written bytes have been fully played out
+    // from the platform, but the output device hasn't played out them due to the latency.
+    assertThat(audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES))
+        .isLessThan(3_000_000);
+    // Position should finally catch up as the clock advancement should cover the latency of the
+    // bytes being played out at the output device.
+    assertSmoothlyIncrementsCurrentPositionUntilDuration(
+        audioTrackPositionTracker, /* durationUs= */ 3_000_000, /* timeToAdvanceMs= */ 100);
+  }
+
+  @Test
+  public void getCurrentPositionUs_duringUnderrun_clampsToWrittenFramesAndHaltsExtrapolation()
+      throws Exception {
+    // Create and configure the tracker with initial 1-second silent buffer.
+    AudioTrack audioTrack = createDefaultAudioTrack();
+    AudioTrackPositionTracker audioTrackPositionTracker =
+        new AudioTrackPositionTracker(
+            mock(AudioTrackPositionTracker.Listener.class),
+            clock,
+            audioTrack,
+            C.ENCODING_PCM_16BIT,
+            OUTPUT_PCM_FRAME_SIZE,
+            MIN_BUFFER_SIZE);
+    audioTrackPositionTracker.start();
+    audioTrack.play();
+    writeBytesAndAdvanceTime(audioTrack);
+    long initialWrittenFrames = SAMPLE_RATE;
+
+    // Query position during normal playback.
+    long normalPlaybackPositionUs =
+        audioTrackPositionTracker.getCurrentPositionUs(initialWrittenFrames);
+
+    // Verify position is exactly at the end of the 1-second written frames.
+    assertThat(normalPlaybackPositionUs).isEqualTo(1_000_000L);
+
+    // Advance time by 200ms without writing frames, triggering extrapolation underrun.
+    clock.advanceTime(200);
+    long underrunPositionUs = audioTrackPositionTracker.getCurrentPositionUs(initialWrittenFrames);
+
+    // Verify position is clamped exactly to the 1-second duration.
+    assertThat(underrunPositionUs).isEqualTo(1_000_000L);
+
+    // Write another 1-second buffer and immediately query the position.
+    long newWrittenFrames = SAMPLE_RATE * 2;
+    ByteBuffer byteBuffer = createDefaultSilenceBuffer();
+    audioTrack.write(byteBuffer, byteBuffer.remaining(), AudioTrack.WRITE_NON_BLOCKING);
+    long recoveryPositionUs = audioTrackPositionTracker.getCurrentPositionUs(newWrittenFrames);
+
+    // Verify clock snap is avoided (position is exactly the real hardware head position).
+    assertThat(recoveryPositionUs).isEqualTo(1_000_000L);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndResetObservedWithinPositionMismatchThreshold_returnsCorrectValueAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // Slow 10s polling runs at 0.04s (after two 20ms ticks), 10.04s, and 20.04s. Without a fast
+    // reset polling interval, the 24s clip is treated as ending at the 20.04s poll, permanently
+    // losing 3.96s (< 5s mismatch threshold) from the offset accumulated for the next clip.
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {24_000L, 16_000L},
+            /* expectResetPositionsMs= */ new long[] {18_000L},
+            /* pauseAtMs= */ C.TIME_UNSET,
+            /* pauseDurationMs= */ 0L,
+            listener);
+
+    // No spurious timestamp mismatch triggered.
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Reported position preserves first clip duration across the reset.
+    assertThat(result.finalReportedPositionUs).isWithin(50_000L).of(msToUs(40_000L));
+    // Polling returns to the 10s slow interval after the reset.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isEqualTo(0);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndResetObservedBeyondPositionMismatchThreshold_avoidsMismatchAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // Slow 10s polling hits 20.04s before the 27s clip ends. Without a fast reset polling interval,
+    // the 27s clip is treated as ending at 20.04s, losing 6.96s (> 5s mismatch threshold) from the
+    // offset accumulated for the next clip and triggering a spurious mismatch.
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {27_000L, 13_000L},
+            /* expectResetPositionsMs= */ new long[] {21_000L},
+            /* pauseAtMs= */ C.TIME_UNSET,
+            /* pauseDurationMs= */ 0L,
+            listener);
+
+    // No spurious timestamp mismatch triggered.
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Reported position preserves first clip duration across the reset.
+    assertThat(result.finalReportedPositionUs).isWithin(50_000L).of(msToUs(40_000L));
+    // Polling returns to the 10s slow interval after the reset.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isEqualTo(0);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndResetExpectedBeforeTimestampAdvancing_returnsCorrectValueAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // Clip 1 ends at 6s (< 10.04s first slow poll), so the reset is only captured if
+    // STATE_TIMESTAMP_ADVANCING enters RESET_POLL_INTERVAL_US immediately upon transition.
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {6_000L, 16_000L},
+            /* expectResetPositionsMs= */ new long[] {20L},
+            /* pauseAtMs= */ C.TIME_UNSET,
+            /* pauseDurationMs= */ 0L,
+            listener);
+
+    // No spurious timestamp mismatch triggered.
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Reported position preserves first clip duration across the reset.
+    assertThat(result.finalReportedPositionUs).isWithin(50_000L).of(msToUs(22_000L));
+    // Polling returns to the 10s slow interval after the reset.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isEqualTo(0);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndDelayedResetBeforeTimeout_returnsCorrectValueAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // Expect reset at 18s and observe it 55s later at 73s (within the 60s active-playback timeout,
+    // covering a 50s offload buffer).
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {73_000L, 15_000L},
+            /* expectResetPositionsMs= */ new long[] {18_000L},
+            /* pauseAtMs= */ C.TIME_UNSET,
+            /* pauseDurationMs= */ 0L,
+            listener);
+
+    // No spurious timestamp mismatch triggered.
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Reported position preserves first clip duration across the 55s wait without position loss.
+    assertThat(result.finalReportedPositionUs).isWithin(50_000L).of(msToUs(88_000L));
+    // Polling returns to the 10s slow interval after the reset.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isEqualTo(0);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndMonotonicTimestampAfterExpectReset_returnsCorrectValueAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // Monotonic HAL timestamp never resets; expect return to 10s slow polling after 60s timeout.
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {95_000L},
+            /* expectResetPositionsMs= */ new long[] {18_000L},
+            /* pauseAtMs= */ C.TIME_UNSET,
+            /* pauseDurationMs= */ 0L,
+            listener);
+
+    // No spurious timestamp mismatch triggered.
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Reported position remains accurate through the timeout.
+    assertThat(result.finalReportedPositionUs).isWithin(50_000L).of(msToUs(95_000L));
+    // Polling falls back to the 10s slow interval after the 60s timeout.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isAtMost(1);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndDelayedResetAfterTimeout_preservesResetAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // Timeout expires at 78s (18s + 60s), returning to 10s slow polling, before clip 1 finally
+    // resets at 80s (2s uncaptured after 78s, < 5s mismatch threshold).
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {80_000L, 15_000L},
+            /* expectResetPositionsMs= */ new long[] {18_000L},
+            /* pauseAtMs= */ C.TIME_UNSET,
+            /* pauseDurationMs= */ 0L,
+            listener);
+
+    // No spurious timestamp mismatch triggered (< 5s deficit after 78s poll).
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Reset flag stays set after timeout so clip 1 accumulates without a 2^32 wrap-around.
+    assertThat(result.finalReportedPositionUs).isAtLeast(msToUs(92_900L));
+    assertThat(result.finalReportedPositionUs).isAtMost(msToUs(95_050L));
+    // Polling remains on the 10s slow interval after the delayed reset.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isAtMost(1);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndPauseAfterExpectReset_returnsCorrectValueAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // A 70s pause (> 60s timeout) must not exhaust active reset-poll budget or clear reset flag.
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {24_000L, 16_000L},
+            /* expectResetPositionsMs= */ new long[] {18_000L},
+            /* pauseAtMs= */ 22_000L,
+            /* pauseDurationMs= */ 70_000L,
+            listener);
+
+    // No spurious timestamp mismatch triggered.
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Delayed post-resume reset is captured without wrap-around or position loss.
+    assertThat(result.finalReportedPositionUs).isWithin(50_000L).of(msToUs(40_000L));
+    // Polling returns to the 10s slow interval after the delayed reset.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isEqualTo(0);
+  }
+
+  @Test
+  public void
+      getCurrentPositionUs_withOffloadAndConsecutiveExpectResets_returnsCorrectValueAndContinuesSlowPolling() {
+    AudioTrackPositionTracker.Listener listener = mock(AudioTrackPositionTracker.Listener.class);
+
+    // Play three clips (24s, 24s, 16s), expecting resets at 18s and 42s so
+    // remainingResetPollDurationUs must be replenished and 30ms polling re-armed from 10s slow
+    // polling for the second transition at 48s.
+    OffloadClipTransitionResult result =
+        simulateOffloadClipTransition(
+            /* clipDurationsMs= */ new long[] {24_000L, 24_000L, 16_000L},
+            /* expectResetPositionsMs= */ new long[] {18_000L, 42_000L},
+            /* pauseAtMs= */ C.TIME_UNSET,
+            /* pauseDurationMs= */ 0L,
+            listener);
+
+    // No spurious timestamp mismatch triggered across either transition.
+    verify(listener, never()).onPositionFramesMismatch(anyLong(), anyLong(), anyLong(), anyLong());
+    // Reported position preserves clip durations across both resets (up to 40ms quantization each).
+    assertThat(result.finalReportedPositionUs).isWithin(100_000L).of(msToUs(64_000L));
+    // Polling returns to the 10s slow interval after the second reset.
+    assertThat(result.getTimestampCallCountDuringSlowPollCheck).isEqualTo(0);
+  }
+
+  private static OffloadClipTransitionResult simulateOffloadClipTransition(
+      long[] clipDurationsMs,
+      long[] expectResetPositionsMs,
+      long pauseAtMs,
+      long pauseDurationMs,
+      AudioTrackPositionTracker.Listener listener) {
+    FakeClock testClock = new FakeClock(/* isAutoAdvancing= */ false);
+    AtomicLong simulatedPlaybackPositionMs = new AtomicLong();
+    AtomicInteger totalGetTimestampCallCount = new AtomicInteger();
+
+    AudioTrack mockAudioTrack = mock(AudioTrack.class);
+    when(mockAudioTrack.getSampleRate()).thenReturn(SAMPLE_RATE);
+    when(mockAudioTrack.getPlayState()).thenReturn(AudioTrack.PLAYSTATE_PLAYING);
+    when(mockAudioTrack.getPlaybackHeadPosition())
+        .thenAnswer(invocation -> {
+          long simulatedPlaybackPositionWithinClipMs =
+              getSimulatedPlaybackPositionWithinClipMs(
+                  simulatedPlaybackPositionMs.get(), clipDurationsMs);
+          return (int)
+              Util.durationUsToSampleCount(
+                  msToUs(simulatedPlaybackPositionWithinClipMs), SAMPLE_RATE);
+        });
+    when(mockAudioTrack.getTimestamp(any()))
+        .thenAnswer(invocation -> {
+          AudioTimestamp timestamp = invocation.getArgument(0);
+          long simulatedPlaybackPositionWithinClipMs =
+              getSimulatedPlaybackPositionWithinClipMs(
+                  simulatedPlaybackPositionMs.get(), clipDurationsMs);
+          timestamp.framePosition =
+              Util.durationUsToSampleCount(
+                  msToUs(simulatedPlaybackPositionWithinClipMs), SAMPLE_RATE);
+          timestamp.nanoTime = testClock.nanoTime();
+          totalGetTimestampCallCount.incrementAndGet();
+          return true;
+        });
+
+    AudioTrackPositionTracker tracker =
+        new AudioTrackPositionTracker(
+            listener,
+            testClock,
+            mockAudioTrack,
+            C.ENCODING_MP3,
+            /* outputPcmFrameSize= */ C.LENGTH_UNSET,
+            MIN_BUFFER_SIZE);
+    tracker.start();
+
+    long totalDurationMs = 0L;
+    for (int i = 0; i < clipDurationsMs.length; i++) {
+      totalDurationMs += clipDurationsMs[i];
+    }
+    // Observe an 8.5s (< 10s slow-poll interval) window starting 1s after slow polling is expected
+    // to resume (either at the last clip reset or after the 60s timeout when only one clip plays).
+    long slowPollResumePositionMs =
+        clipDurationsMs.length > 1
+            ? totalDurationMs - clipDurationsMs[clipDurationsMs.length - 1]
+            : expectResetPositionsMs[expectResetPositionsMs.length - 1] + 60_000L;
+    long slowPollCheckStartPositionMs = slowPollResumePositionMs + 1_000L;
+    long slowPollCheckEndPositionMs = slowPollCheckStartPositionMs + 8_500L;
+    long lastReportedPositionUs = 0L;
+    int totalGetTimestampCallCountAtCheckStart = 0;
+    int totalGetTimestampCallCountAtCheckEnd = 0;
+    boolean observedSlowPollCheckStart = false;
+    boolean observedSlowPollCheckEnd = false;
+    long stepMs = 20L;
+    for (long elapsedMs = stepMs; elapsedMs <= totalDurationMs; elapsedMs += stepMs) {
+      testClock.advanceTime(stepMs);
+      simulatedPlaybackPositionMs.set(elapsedMs);
+      for (int i = 0; i < expectResetPositionsMs.length; i++) {
+        if (elapsedMs == expectResetPositionsMs[i]) {
+          tracker.expectRawPlaybackHeadReset();
+        }
+      }
+      if (elapsedMs == pauseAtMs) {
+        tracker.pause();
+        testClock.advanceTime(pauseDurationMs);
+        tracker.start();
+      }
+      if (elapsedMs == slowPollCheckStartPositionMs) {
+        totalGetTimestampCallCountAtCheckStart = totalGetTimestampCallCount.get();
+        observedSlowPollCheckStart = true;
+      }
+      if (elapsedMs == slowPollCheckEndPositionMs) {
+        totalGetTimestampCallCountAtCheckEnd = totalGetTimestampCallCount.get();
+        observedSlowPollCheckEnd = true;
+      }
+      lastReportedPositionUs = tracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
+    }
+
+    assertThat(observedSlowPollCheckStart).isTrue();
+    assertThat(observedSlowPollCheckEnd).isTrue();
+    return new OffloadClipTransitionResult(
+        lastReportedPositionUs,
+        totalGetTimestampCallCountAtCheckEnd - totalGetTimestampCallCountAtCheckStart);
+  }
+
+  private static long getSimulatedPlaybackPositionWithinClipMs(
+      long simulatedPlaybackPositionMs, long[] clipDurationsMs) {
+    long remainingMs = simulatedPlaybackPositionMs;
+    for (int i = 0; i < clipDurationsMs.length - 1; i++) {
+      if (remainingMs < clipDurationsMs[i]) {
+        return remainingMs;
+      }
+      remainingMs -= clipDurationsMs[i];
+    }
+    return remainingMs;
+  }
+
+  private void assertSmoothlyIncrementsCurrentPositionUntilDuration(
+      AudioTrackPositionTracker audioTrackPositionTracker, long durationUs, long timeToAdvanceMs)
+      throws TimeoutException {
+    long timeoutTimeMs = SystemClock.elapsedRealtime() + DEFAULT_TIMEOUT_MS;
+    long currentPositionBeforeAdvanceUs =
+        audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
+    while (audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES) < durationUs) {
+      if (SystemClock.elapsedRealtime() >= timeoutTimeMs) {
+        throw new TimeoutException();
+      }
+      clock.advanceTime(timeToAdvanceMs);
+      // Ensure that the AudioTrackPositionTracker increments the current position without a jump
+      // larger than timeToAdvanceMs. The increment can be less than timeToAdvanceMs though due to
+      // the logic of playback position smoothing.
+      long currentPositionAfterAdvanceUs =
+          audioTrackPositionTracker.getCurrentPositionUs(LARGE_WRITTEN_FRAMES);
+      assertThat(currentPositionAfterAdvanceUs - currentPositionBeforeAdvanceUs)
+          .isAtMost(msToUs(timeToAdvanceMs));
+      currentPositionBeforeAdvanceUs = currentPositionAfterAdvanceUs;
+    }
   }
 
   private void writeBytesAndAdvanceTime(AudioTrack audioTrack) {
@@ -439,5 +857,22 @@ public class AudioTrackPositionTrackerTest {
         .setTransferMode(AudioTrack.MODE_STREAM)
         .setBufferSizeInBytes(MIN_BUFFER_SIZE)
         .build();
+  }
+
+  private static final class OffloadClipTransitionResult {
+    /** The final playback position in microseconds reported at the end of the simulation. */
+    private final long finalReportedPositionUs;
+
+    /**
+     * The number of {@link AudioTrack#getTimestamp} calls observed during the post-reset or
+     * post-timeout slow-poll check window.
+     */
+    private final int getTimestampCallCountDuringSlowPollCheck;
+
+    private OffloadClipTransitionResult(
+        long finalReportedPositionUs, int getTimestampCallCountDuringSlowPollCheck) {
+      this.finalReportedPositionUs = finalReportedPositionUs;
+      this.getTimestampCallCountDuringSlowPollCheck = getTimestampCallCountDuringSlowPollCheck;
+    }
   }
 }

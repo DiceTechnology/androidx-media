@@ -15,11 +15,13 @@
  */
 package androidx.media3.exoplayer.dash;
 
-import static androidx.media3.common.util.Assertions.checkNotNull;
-import static androidx.media3.common.util.Assertions.checkState;
 import static androidx.media3.common.util.Util.constrainValue;
 import static androidx.media3.common.util.Util.msToUs;
 import static androidx.media3.common.util.Util.usToMs;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkElementIndex;
+import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
 
@@ -28,10 +30,10 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.text.TextUtils;
-import android.util.Pair;
 import android.util.SparseArray;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.Nullable;
+import androidx.media3.common.AdPlaybackState;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
 import androidx.media3.common.MediaLibraryInfo;
@@ -40,8 +42,6 @@ import androidx.media3.common.ParserException;
 import androidx.media3.common.Player;
 import androidx.media3.common.StreamKey;
 import androidx.media3.common.Timeline;
-import androidx.media3.common.endeavor.DebugUtil;
-import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.UriUtil;
@@ -53,6 +53,7 @@ import androidx.media3.exoplayer.dash.PlayerEmsgHandler.PlayerEmsgCallback;
 import androidx.media3.exoplayer.dash.manifest.AdaptationSet;
 import androidx.media3.exoplayer.dash.manifest.DashManifest;
 import androidx.media3.exoplayer.dash.manifest.DashManifestParser;
+import androidx.media3.exoplayer.dash.manifest.Location;
 import androidx.media3.exoplayer.dash.manifest.Period;
 import androidx.media3.exoplayer.dash.manifest.Representation;
 import androidx.media3.exoplayer.dash.manifest.UtcTimingElement;
@@ -60,7 +61,6 @@ import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
-import androidx.media3.exoplayer.endeavor.LiveEdgeManger;
 import androidx.media3.exoplayer.offline.FilteringManifestParser;
 import androidx.media3.exoplayer.source.BaseMediaSource;
 import androidx.media3.exoplayer.source.CompositeSequenceableLoaderFactory;
@@ -83,8 +83,11 @@ import androidx.media3.exoplayer.upstream.Loader;
 import androidx.media3.exoplayer.upstream.Loader.LoadErrorAction;
 import androidx.media3.exoplayer.upstream.LoaderErrorThrower;
 import androidx.media3.exoplayer.upstream.ParsingLoadable;
+import androidx.media3.exoplayer.util.ReleasableExecutor;
 import androidx.media3.exoplayer.util.SntpClient;
 import androidx.media3.extractor.text.SubtitleParser;
+import com.google.common.base.Supplier;
+import com.google.common.collect.ImmutableList;
 import com.google.common.math.LongMath;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.BufferedReader;
@@ -95,14 +98,18 @@ import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.text.ParseException;
 import java.text.SimpleDateFormat;
+import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Objects;
 import java.util.TimeZone;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /** A DASH {@link MediaSource}. */
+@SuppressWarnings("nullness") // TODO: b/78934030 - Add missing nullness checks to this class.
 @UnstableApi
 public final class DashMediaSource extends BaseMediaSource {
 
@@ -124,6 +131,7 @@ public final class DashMediaSource extends BaseMediaSource {
     private long fallbackTargetLiveOffsetMs;
     private long minLiveStartPositionUs;
     @Nullable private ParsingLoadable.Parser<? extends DashManifest> manifestParser;
+    @Nullable private Supplier<ReleasableExecutor> downloadExecutorSupplier;
 
     /**
      * Creates a new factory for {@link DashMediaSource}s.
@@ -172,6 +180,7 @@ public final class DashMediaSource extends BaseMediaSource {
       minLiveStartPositionUs = MIN_LIVE_DEFAULT_START_POSITION_US;
       compositeSequenceableLoaderFactory = new DefaultCompositeSequenceableLoaderFactory();
       experimentalParseSubtitlesDuringExtraction(true);
+      downloadExecutorSupplier = null;
     }
 
     @CanIgnoreReturnValue
@@ -300,6 +309,13 @@ public final class DashMediaSource extends BaseMediaSource {
       return this;
     }
 
+    @CanIgnoreReturnValue
+    @Override
+    public Factory setDownloadExecutor(Supplier<ReleasableExecutor> downloadExecutor) {
+      this.downloadExecutorSupplier = downloadExecutor;
+      return this;
+    }
+
     /**
      * Returns a new {@link DashMediaSource} using the current parameters and the specified
      * sideloaded manifest.
@@ -328,7 +344,7 @@ public final class DashMediaSource extends BaseMediaSource {
      * @throws IllegalArgumentException If {@link DashManifest#dynamic} is true.
      */
     public DashMediaSource createMediaSource(DashManifest manifest, MediaItem mediaItem) {
-      Assertions.checkArgument(!manifest.dynamic);
+      checkArgument(!manifest.dynamic);
       MediaItem.Builder mediaItemBuilder =
           mediaItem.buildUpon().setMimeType(MimeTypes.APPLICATION_MPD);
       if (mediaItem.localConfiguration == null) {
@@ -351,7 +367,8 @@ public final class DashMediaSource extends BaseMediaSource {
           drmSessionManagerProvider.get(mediaItem),
           loadErrorHandlingPolicy,
           fallbackTargetLiveOffsetMs,
-          minLiveStartPositionUs);
+          minLiveStartPositionUs,
+          downloadExecutorSupplier);
     }
 
     /**
@@ -389,7 +406,8 @@ public final class DashMediaSource extends BaseMediaSource {
           drmSessionManagerProvider.get(mediaItem),
           loadErrorHandlingPolicy,
           fallbackTargetLiveOffsetMs,
-          minLiveStartPositionUs);
+          minLiveStartPositionUs,
+          downloadExecutorSupplier);
     }
 
     @Override
@@ -436,13 +454,26 @@ public final class DashMediaSource extends BaseMediaSource {
   private final EventDispatcher manifestEventDispatcher;
   private final ParsingLoadable.Parser<? extends DashManifest> manifestParser;
   private final ManifestCallback manifestCallback;
-  private final Object manifestUriLock;
+  private final Object manifestLocationsLock;
   private final SparseArray<DashMediaPeriod> periodsById;
   private final Runnable refreshManifestRunnable;
   private final Runnable simulateManifestRefreshRunnable;
   private final PlayerEmsgCallback playerEmsgCallback;
   private final LoaderErrorThrower manifestLoadErrorThrower;
-  private final LiveEdgeManger edgeManger;
+  @Nullable private final Supplier<ReleasableExecutor> downloadExecutorSupplier;
+
+  @GuardedBy("manifestLocationsLock")
+  private final Map<String, Long> excludedServiceLocations;
+
+  @GuardedBy("manifestLocationsLock")
+  private ImmutableList<Location> manifestLocations;
+
+  @GuardedBy("manifestLocationsLock")
+  @Nullable
+  private Location currentManifestLocation;
+
+  @GuardedBy("manifestLocationsLock")
+  private Uri initialManifestUri;
 
   private DataSource dataSource;
   private Loader loader;
@@ -450,10 +481,6 @@ public final class DashMediaSource extends BaseMediaSource {
 
   private IOException manifestFatalError;
   private Handler handler;
-
-  private MediaItem.LiveConfiguration liveConfiguration;
-  private Uri manifestUri;
-  private Uri initialManifestUri;
   private DashManifest manifest;
   private boolean manifestLoadPending;
   private long manifestLoadStartTimestampMs;
@@ -470,6 +497,9 @@ public final class DashMediaSource extends BaseMediaSource {
   @GuardedBy("this")
   private MediaItem mediaItem;
 
+  @GuardedBy("this")
+  private MediaItem.LiveConfiguration liveConfiguration;
+
   private DashMediaSource(
       MediaItem mediaItem,
       @Nullable DashManifest manifest,
@@ -481,10 +511,10 @@ public final class DashMediaSource extends BaseMediaSource {
       DrmSessionManager drmSessionManager,
       LoadErrorHandlingPolicy loadErrorHandlingPolicy,
       long fallbackTargetLiveOffsetMs,
-      long minLiveStartPositionUs) {
+      long minLiveStartPositionUs,
+      @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier) {
     this.mediaItem = mediaItem;
     this.liveConfiguration = mediaItem.liveConfiguration;
-    this.manifestUri = checkNotNull(mediaItem.localConfiguration).uri;
     this.initialManifestUri = mediaItem.localConfiguration.uri;
     this.manifest = manifest;
     this.manifestDataSourceFactory = manifestDataSourceFactory;
@@ -496,16 +526,19 @@ public final class DashMediaSource extends BaseMediaSource {
     this.fallbackTargetLiveOffsetMs = fallbackTargetLiveOffsetMs;
     this.minLiveStartPositionUs = minLiveStartPositionUs;
     this.compositeSequenceableLoaderFactory = compositeSequenceableLoaderFactory;
+    this.downloadExecutorSupplier = downloadExecutorSupplier;
     baseUrlExclusionList = new BaseUrlExclusionList();
     sideloadedManifest = manifest != null;
     manifestEventDispatcher = createEventDispatcher(/* mediaPeriodId= */ null);
-    manifestUriLock = new Object();
+    manifestLocationsLock = new Object();
+    manifestLocations = ImmutableList.of(new Location(initialManifestUri));
+    excludedServiceLocations = new HashMap<>();
     periodsById = new SparseArray<>();
     playerEmsgCallback = new DefaultPlayerEmsgCallback();
     expiredManifestPublishTimeUs = C.TIME_UNSET;
     elapsedRealtimeOffsetMs = C.TIME_UNSET;
     if (sideloadedManifest) {
-      Assertions.checkState(!manifest.dynamic);
+      checkState(!manifest.dynamic);
       manifestCallback = null;
       refreshManifestRunnable = null;
       simulateManifestRefreshRunnable = null;
@@ -514,9 +547,8 @@ public final class DashMediaSource extends BaseMediaSource {
       manifestCallback = new ManifestCallback();
       manifestLoadErrorThrower = new ManifestLoadErrorThrower();
       refreshManifestRunnable = this::startLoadingManifest;
-      simulateManifestRefreshRunnable = () -> processManifest(false);
+      simulateManifestRefreshRunnable = this::simulateManifestRefresh;
     }
-    edgeManger = new LiveEdgeManger();
   }
 
   /**
@@ -525,9 +557,11 @@ public final class DashMediaSource extends BaseMediaSource {
    * @param manifestUri The replacement manifest {@link Uri}.
    */
   public void replaceManifestUri(Uri manifestUri) {
-    synchronized (manifestUriLock) {
-      this.manifestUri = manifestUri;
+    synchronized (manifestLocationsLock) {
       this.initialManifestUri = manifestUri;
+      this.currentManifestLocation = new Location(manifestUri);
+      this.manifestLocations = ImmutableList.of(this.currentManifestLocation);
+      this.excludedServiceLocations.clear();
     }
   }
 
@@ -542,7 +576,8 @@ public final class DashMediaSource extends BaseMediaSource {
       int videoIndex = period.getAdaptationSetIndex(C.TRACK_TYPE_VIDEO);
       if (videoIndex != C.INDEX_UNSET) {
         DashSegmentIndex index = period.adaptationSets.get(videoIndex).representations.get(0).getIndex();
-        if (index != null) {
+        // A new live period may have no segments yet.
+        if (index != null && index.getSegmentCount(durUs) != 0) {
           long first = index.getFirstAvailableSegmentNum(durUs, Util.msToUs(Util.getNowUnixTimeMs(elapsedRealtimeOffsetMs)));
           partTargetDurationMs = Util.usToMs(index.getDurationUs(first, durUs));
         }
@@ -567,13 +602,14 @@ public final class DashMediaSource extends BaseMediaSource {
     return newConfiguration != null
         && newConfiguration.uri.equals(existingConfiguration.uri)
         && newConfiguration.streamKeys.equals(existingConfiguration.streamKeys)
-        && Objects.equals(newConfiguration.drmConfiguration, existingConfiguration.drmConfiguration)
-        && existingMediaItem.liveConfiguration.equals(mediaItem.liveConfiguration);
+        && Objects.equals(
+            newConfiguration.drmConfiguration, existingConfiguration.drmConfiguration);
   }
 
   @Override
   public synchronized void updateMediaItem(MediaItem mediaItem) {
     this.mediaItem = mediaItem;
+    liveConfiguration = mediaItem.liveConfiguration;
   }
 
   @Override
@@ -585,7 +621,10 @@ public final class DashMediaSource extends BaseMediaSource {
       processManifest(false);
     } else {
       dataSource = manifestDataSourceFactory.createDataSource();
-      loader = new Loader("DashMediaSource");
+      loader =
+          downloadExecutorSupplier != null
+              ? new Loader(downloadExecutorSupplier.get())
+              : new Loader("DashMediaSource");
       handler = Util.createHandlerForCurrentLooper();
       startLoadingManifest();
     }
@@ -619,7 +658,8 @@ public final class DashMediaSource extends BaseMediaSource {
             allocator,
             compositeSequenceableLoaderFactory,
             playerEmsgCallback,
-            getPlayerId());
+            getPlayerId(),
+            downloadExecutorSupplier);
     periodsById.put(mediaPeriod.id, mediaPeriod);
     return mediaPeriod;
   }
@@ -639,9 +679,14 @@ public final class DashMediaSource extends BaseMediaSource {
       loader.release();
       loader = null;
     }
+    setLiveConfiguration(getMediaItem().liveConfiguration);
     manifestLoadStartTimestampMs = 0;
     manifestLoadEndTimestampMs = 0;
-    manifestUri = initialManifestUri;
+    synchronized (manifestLocationsLock) {
+      manifestLocations = ImmutableList.of(new Location(initialManifestUri));
+      excludedServiceLocations.clear();
+      currentManifestLocation = null;
+    }
     manifestFatalError = null;
     if (handler != null) {
       handler.removeCallbacksAndMessages(null);
@@ -676,31 +721,27 @@ public final class DashMediaSource extends BaseMediaSource {
       long elapsedRealtimeMs,
       long loadDurationMs,
       int retryCount) {
-    LoadEventInfo loadEventInfo =
-        retryCount == 0
-            ? new LoadEventInfo(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
-            : new LoadEventInfo(
-                loadable.loadTaskId,
-                loadable.dataSpec,
-                loadable.getUri(),
-                loadable.getResponseHeaders(),
-                elapsedRealtimeMs,
-                loadDurationMs,
-                loadable.bytesLoaded());
-    manifestEventDispatcher.loadStarted(loadEventInfo, loadable.type, retryCount);
+    LoadEventInfo.Builder loadEventInfo =
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs);
+    if (retryCount != 0) {
+      loadEventInfo
+          .setUri(loadable.getUri())
+          .setResponseHeaders(loadable.getResponseHeaders())
+          .setLoadDurationMs(loadDurationMs)
+          .setBytesLoaded(loadable.bytesLoaded());
+    }
+    manifestEventDispatcher.loadStarted(loadEventInfo.build(), loadable.type, retryCount);
   }
 
   /* package */ void onManifestLoadCompleted(
       ParsingLoadable<DashManifest> loadable, long elapsedRealtimeMs, long loadDurationMs) {
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     manifestEventDispatcher.loadCompleted(loadEventInfo, loadable.type);
     DashManifest newManifest = loadable.getResult();
@@ -754,23 +795,33 @@ public final class DashMediaSource extends BaseMediaSource {
     manifestLoadEndTimestampMs = elapsedRealtimeMs;
     firstPeriodId += removedPeriodCount;
 
-    synchronized (manifestUriLock) {
+    Uri uriFromPreviousRequest =
+        cmcdConfiguration != null
+            ? CmcdData.removeFromUri(loadable.dataSpec.uri)
+            : loadable.dataSpec.uri;
+    synchronized (manifestLocationsLock) {
       // Checks whether replaceManifestUri(Uri) was called to manually replace the URI between the
       // start and end of this load. If it was then useUriFromPreviousRequest evaluates to false,
       // and we prefer the manual replacement to one derived from the previous request.
-      boolean useUriFromPreviousRequest =
-          loadable.dataSpec.uri.equals(manifestUri)
-              || (cmcdConfiguration != null
-                  && CmcdData.removeFromUri(loadable.dataSpec.uri).equals(manifestUri));
+      boolean useUriFromPreviousRequest = false;
+      for (Location location : manifestLocations) {
+        Uri candidateUri = location.url;
+        if (uriFromPreviousRequest.equals(candidateUri)) {
+          useUriFromPreviousRequest = true;
+          break;
+        }
+      }
 
       if (useUriFromPreviousRequest) {
-        // Replace the manifest URI with one specified by a manifest Location element (if present),
-        // or with the final (possibly redirected) URI. This follows the recommendation in
-        // DASH-IF-IOP 4.3, section 3.2.15.3. See: https://dashif.org/docs/DASH-IF-IOP-v4.3.pdf.
-        manifestUri =
-            manifest.location != null
-                ? manifest.location
-                : CmcdData.removeFromUri(loadable.getUri());
+        // Replace the manifest locations with ones specified by a manifest Location element (if
+        // present), or with the final (possibly redirected) URI. This follows the recommendation
+        // in DASH-IF-IOP 4.3, section 3.2.15.3. See: https://dashif.org/docs/DASH-IF-IOP-v4.3.pdf.
+        if (!newManifest.locations.isEmpty()) {
+          manifestLocations = newManifest.locations;
+        } else {
+          manifestLocations =
+              ImmutableList.of(new Location(CmcdData.removeFromUri(loadable.getUri())));
+        }
       }
     }
 
@@ -793,17 +844,71 @@ public final class DashMediaSource extends BaseMediaSource {
       IOException error,
       int errorCount) {
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     MediaLoadData mediaLoadData = new MediaLoadData(loadable.type);
     LoadErrorInfo loadErrorInfo =
         new LoadErrorInfo(loadEventInfo, mediaLoadData, error, errorCount);
+
+    // Determine fallback selection from LoadErrorHandlingPolicy.
+    int numberOfLocations;
+    int numberOfExcludedLocations;
+    synchronized (manifestLocationsLock) {
+      numberOfLocations = manifestLocations.size();
+      numberOfExcludedLocations = 0;
+      for (Location location : manifestLocations) {
+        Long exclusionEndMs = excludedServiceLocations.get(location.serviceLocation);
+        if (exclusionEndMs != null && exclusionEndMs > elapsedRealtimeMs) {
+          numberOfExcludedLocations++;
+        }
+      }
+    }
+    LoadErrorHandlingPolicy.FallbackOptions fallbackOptions =
+        new LoadErrorHandlingPolicy.FallbackOptions(
+            numberOfLocations,
+            numberOfExcludedLocations,
+            /* numberOfTracks= */ 1,
+            /* numberOfExcludedTracks= */ 0,
+            /* locationSteeringActive= */ false);
+    @Nullable
+    LoadErrorHandlingPolicy.FallbackSelection fallbackSelection =
+        loadErrorHandlingPolicy.getFallbackSelectionFor(fallbackOptions, loadErrorInfo);
+
+    if (fallbackSelection != null
+        && fallbackSelection.type == LoadErrorHandlingPolicy.FALLBACK_TYPE_LOCATION) {
+      Uri failingUri =
+          cmcdConfiguration != null
+              ? CmcdData.removeFromUri(loadable.dataSpec.uri)
+              : loadable.dataSpec.uri;
+      @Nullable Location failingLocation = null;
+      synchronized (manifestLocationsLock) {
+        // Find the Location matching the current loadable Uri.
+        for (Location location : manifestLocations) {
+          Uri candidateUri = location.url;
+          if (failingUri.equals(candidateUri)) {
+            failingLocation = location;
+            break;
+          }
+        }
+        if (failingLocation != null) {
+          long excludeUntilMs = elapsedRealtimeMs + fallbackSelection.exclusionDurationMs;
+          excludedServiceLocations.put(failingLocation.serviceLocation, excludeUntilMs);
+        }
+      }
+      if (failingLocation != null) {
+        scheduleManifestRefresh(/* delayUntilNextLoadMs= */ 0);
+        manifestEventDispatcher.loadError(
+            loadEventInfo, loadable.type, error, /* wasCanceled= */ true);
+        loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
+        return Loader.DONT_RETRY;
+      }
+    }
+
+    // If fallback is not available or rejected, fall back to retry delay or fatal error.
     long retryDelayMs = loadErrorHandlingPolicy.getRetryDelayMsFor(loadErrorInfo);
     LoadErrorAction loadErrorAction =
         retryDelayMs == C.TIME_UNSET
@@ -820,14 +925,12 @@ public final class DashMediaSource extends BaseMediaSource {
   /* package */ void onUtcTimestampLoadCompleted(
       ParsingLoadable<Long> loadable, long elapsedRealtimeMs, long loadDurationMs) {
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     manifestEventDispatcher.loadCompleted(loadEventInfo, loadable.type);
     onUtcTimestampResolved(loadable.getResult() - elapsedRealtimeMs);
@@ -839,14 +942,12 @@ public final class DashMediaSource extends BaseMediaSource {
       long loadDurationMs,
       IOException error) {
     manifestEventDispatcher.loadError(
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded()),
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build(),
         loadable.type,
         error,
         /* wasCanceled= */ true);
@@ -858,14 +959,12 @@ public final class DashMediaSource extends BaseMediaSource {
   /* package */ void onLoadCanceled(
       ParsingLoadable<?> loadable, long elapsedRealtimeMs, long loadDurationMs) {
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     manifestEventDispatcher.loadCanceled(loadEventInfo, loadable.type);
   }
@@ -903,7 +1002,13 @@ public final class DashMediaSource extends BaseMediaSource {
 
   private void resolveUtcTimingElementHttp(
       UtcTimingElement timingElement, ParsingLoadable.Parser<Long> parser) {
-    Uri timingUri = UriUtil.resolveToUri(manifestUri.toString(), timingElement.value);
+    // Resolve a relative UTCTiming@value against the current manifest location.
+    Uri baseManifestUri;
+    synchronized (manifestLocationsLock) {
+      baseManifestUri =
+          currentManifestLocation != null ? currentManifestLocation.url : initialManifestUri;
+    }
+    Uri timingUri = UriUtil.resolveToUri(baseManifestUri.toString(), timingElement.value);
     startLoading(
         new ParsingLoadable<>(
             dataSource, timingUri, C.DATA_TYPE_TIME_SYNCHRONIZATION, parser),
@@ -980,7 +1085,7 @@ public final class DashMediaSource extends BaseMediaSource {
       updateLiveConfiguration(nowInWindowUs, windowDurationUs);
       windowStartUnixTimeMs =
           manifest.availabilityStartTimeMs + Util.usToMs(windowStartTimeInManifestUs);
-      windowDefaultPositionUs = nowInWindowUs - Util.msToUs(liveConfiguration.targetOffsetMs);
+      windowDefaultPositionUs = nowInWindowUs - Util.msToUs(getLiveConfiguration().targetOffsetMs);
       long minimumWindowDefaultPositionUs = min(minLiveStartPositionUs, windowDurationUs / 2);
       if (windowDefaultPositionUs < minimumWindowDefaultPositionUs) {
         // The default position is too close to the start of the live window. Set it to the minimum
@@ -1001,7 +1106,7 @@ public final class DashMediaSource extends BaseMediaSource {
             windowDefaultPositionUs,
             manifest,
             getMediaItem(),
-            manifest.dynamic ? liveConfiguration : null);
+            manifest.dynamic ? getLiveConfiguration() : null);
     refreshSourceInfo(timeline);
 
     if (!sideloadedManifest) {
@@ -1033,26 +1138,6 @@ public final class DashMediaSource extends BaseMediaSource {
         scheduleManifestRefresh(delayUntilNextLoadMs);
       }
     }
-  }
-
-  /**
-   * Gets the target live offset, in milliseconds, for a live playlist.
-   *
-   * @param liveEdgeOffsetMs The current live edge offset.
-   * @return The selected target live offset, in milliseconds.
-   */
-  private long getTargetLiveOffsetMs(long liveEdgeOffsetMs) {
-    long targetOffsetMs;
-    if (manifest.serviceDescription != null
-        && manifest.serviceDescription.targetOffsetMs != C.TIME_UNSET) {
-      targetOffsetMs = manifest.serviceDescription.targetOffsetMs;
-    } else if (manifest.suggestedPresentationDelayMs != C.TIME_UNSET) {
-      targetOffsetMs = manifest.suggestedPresentationDelayMs;
-    } else {
-      targetOffsetMs = fallbackTargetLiveOffsetMs;
-    }
-    // similar to HlsMediaSource, we add liveEdgeOffsetMs to targetOffsetMs
-    return targetOffsetMs + liveEdgeOffsetMs;
   }
 
   private void updateLiveConfiguration(long nowInWindowUs, long windowDurationUs) {
@@ -1095,19 +1180,18 @@ public final class DashMediaSource extends BaseMediaSource {
       // under the assumption that it is safer for playback.
       maxLiveOffsetMs = minLiveOffsetMs;
     }
-    long liveEdgeOffsetUs = nowInWindowUs - windowDurationUs;
-    Pair<Boolean, Long> edgeAdjuster = edgeManger.report(liveEdgeOffsetUs);
     long targetOffsetMs;
-    if (liveConfiguration.targetOffsetMs != C.TIME_UNSET && !edgeAdjuster.first) {
+    MediaItem.LiveConfiguration localLiveConfiguration = getLiveConfiguration();
+    if (localLiveConfiguration.targetOffsetMs != C.TIME_UNSET) {
       // Keep existing target offset even if the media configuration changes.
-      targetOffsetMs = liveConfiguration.targetOffsetMs;
+      targetOffsetMs = localLiveConfiguration.targetOffsetMs;
+    } else if (manifest.serviceDescription != null
+        && manifest.serviceDescription.targetOffsetMs != C.TIME_UNSET) {
+      targetOffsetMs = manifest.serviceDescription.targetOffsetMs;
+    } else if (manifest.suggestedPresentationDelayMs != C.TIME_UNSET) {
+      targetOffsetMs = manifest.suggestedPresentationDelayMs;
     } else {
-      targetOffsetMs = getTargetLiveOffsetMs(Util.usToMs(edgeAdjuster.second));
-      if (DebugUtil.isDebugLowLatencyAllowed()) {
-        DebugUtil.i("Set DASH targetLiveOffsetMs to " + targetOffsetMs
-            + " with applyEdgeOffsetUs " + edgeAdjuster.second
-            + ", liveEdgeOffsetUs " + liveEdgeOffsetUs);
-      }
+      targetOffsetMs = fallbackTargetLiveOffsetMs;
     }
     if (targetOffsetMs < minLiveOffsetMs) {
       targetOffsetMs = minLiveOffsetMs;
@@ -1144,18 +1228,72 @@ public final class DashMediaSource extends BaseMediaSource {
       minPlaybackSpeed = 1f;
       maxPlaybackSpeed = 1f;
     }
-    liveConfiguration =
+    setLiveConfiguration(
         new MediaItem.LiveConfiguration.Builder()
             .setTargetOffsetMs(targetOffsetMs)
             .setMinOffsetMs(minLiveOffsetMs)
             .setMaxOffsetMs(maxLiveOffsetMs)
             .setMinPlaybackSpeed(minPlaybackSpeed)
             .setMaxPlaybackSpeed(maxPlaybackSpeed)
-            .build();
+            .build());
+  }
+
+  private void simulateManifestRefresh() {
+    try {
+      processManifest(/* scheduleRefresh= */ false);
+    } catch (Exception e) {
+      // This method is run on a Handler message without the usual safety nets from ExoPlayer.
+      // Catch the exception and let it be reported via the regular player error reporting chain.
+      manifestFatalError = new IOException(/* cause= */ e);
+    }
   }
 
   private void scheduleManifestRefresh(long delayUntilNextLoadMs) {
     handler.postDelayed(refreshManifestRunnable, delayUntilNextLoadMs);
+  }
+
+  @GuardedBy("manifestLocationsLock")
+  private Location selectManifestLocation() {
+    long nowMs = SystemClock.elapsedRealtime();
+    // Clear expired exclusions
+    Iterator<Map.Entry<String, Long>> iterator = excludedServiceLocations.entrySet().iterator();
+    while (iterator.hasNext()) {
+      Map.Entry<String, Long> entry = iterator.next();
+      if (entry.getValue() <= nowMs) {
+        iterator.remove();
+      }
+    }
+
+    // If the current location's serviceLocation matches one of the manifest locations and is not
+    // excluded, stay on it.
+    if (currentManifestLocation != null
+        && !excludedServiceLocations.containsKey(currentManifestLocation.serviceLocation)) {
+      for (int i = 0; i < manifestLocations.size(); i++) {
+        Location location = manifestLocations.get(i);
+        if (location.serviceLocation.equals(currentManifestLocation.serviceLocation)) {
+          currentManifestLocation = location;
+          return location;
+        }
+      }
+    }
+
+    // Select the first non-excluded location, or track the one with the earliest exclusion timeout.
+    long earliestTimeoutMs = Long.MAX_VALUE;
+    Location locationWithEarliestExclusionTimeout = checkNotNull(manifestLocations.get(0));
+    for (int i = 0; i < manifestLocations.size(); i++) {
+      Location location = manifestLocations.get(i);
+      @Nullable Long timeoutMs = excludedServiceLocations.get(location.serviceLocation);
+      if (timeoutMs == null) {
+        currentManifestLocation = location;
+        return location;
+      }
+      if (timeoutMs < earliestTimeoutMs) {
+        earliestTimeoutMs = timeoutMs;
+        locationWithEarliestExclusionTimeout = location;
+      }
+    }
+    currentManifestLocation = locationWithEarliestExclusionTimeout;
+    return locationWithEarliestExclusionTimeout;
   }
 
   private void startLoadingManifest() {
@@ -1167,10 +1305,11 @@ public final class DashMediaSource extends BaseMediaSource {
       manifestLoadPending = true;
       return;
     }
-    Uri manifestUri;
-    synchronized (manifestUriLock) {
-      manifestUri = this.manifestUri;
+    Location location;
+    synchronized (manifestLocationsLock) {
+      location = selectManifestLocation();
     }
+    Uri manifestUri = location.url;
     manifestLoadPending = false;
     DataSpec dataSpec =
         new DataSpec.Builder().setUri(manifestUri).setFlags(DataSpec.FLAG_ALLOW_GZIP).build();
@@ -1191,6 +1330,14 @@ public final class DashMediaSource extends BaseMediaSource {
 
   private long getManifestLoadRetryDelayMillis() {
     return min((staleManifestReloadAttempt - 1) * 1000, 5000);
+  }
+
+  private synchronized MediaItem.LiveConfiguration getLiveConfiguration() {
+    return liveConfiguration;
+  }
+
+  private synchronized void setLiveConfiguration(MediaItem.LiveConfiguration liveConfiguration) {
+    this.liveConfiguration = liveConfiguration;
   }
 
   private <T> void startLoading(
@@ -1380,16 +1527,19 @@ public final class DashMediaSource extends BaseMediaSource {
 
     @Override
     public Period getPeriod(int periodIndex, Period period, boolean setIds) {
-      Assertions.checkIndex(periodIndex, 0, getPeriodCount());
+      checkElementIndex(periodIndex, getPeriodCount());
       Object id = setIds ? manifest.getPeriod(periodIndex).id : null;
       Object uid = setIds ? (firstPeriodId + periodIndex) : null;
       return period.set(
           id,
           uid,
-          0,
+          /* windowIndex= */ 0,
           manifest.getPeriodDurationUs(periodIndex),
-          Util.msToUs(manifest.getPeriod(periodIndex).startMs - manifest.getPeriod(0).startMs)
-              - offsetInFirstPeriodUs);
+          /* positionInWindowUs= */ Util.msToUs(
+                  manifest.getPeriod(periodIndex).startMs - manifest.getPeriod(0).startMs)
+              - offsetInFirstPeriodUs,
+          AdPlaybackState.NONE,
+          /* isPlaceholder= */ false);
     }
 
     @Override
@@ -1399,7 +1549,7 @@ public final class DashMediaSource extends BaseMediaSource {
 
     @Override
     public Window getWindow(int windowIndex, Window window, long defaultPositionProjectionUs) {
-      Assertions.checkIndex(windowIndex, 0, 1);
+      checkElementIndex(windowIndex, 1);
       long windowDefaultStartPositionUs =
           getAdjustedWindowDefaultStartPositionUs(defaultPositionProjectionUs);
       return window.set(
@@ -1474,7 +1624,7 @@ public final class DashMediaSource extends BaseMediaSource {
 
     @Override
     public Object getUidOfPeriod(int periodIndex) {
-      Assertions.checkIndex(periodIndex, 0, getPeriodCount());
+      checkElementIndex(periodIndex, getPeriodCount());
       return firstPeriodId + periodIndex;
     }
 

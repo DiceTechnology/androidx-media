@@ -15,8 +15,8 @@
  */
 package androidx.media3.exoplayer.audio;
 
-import static androidx.media3.common.util.Assertions.checkArgument;
-import static androidx.media3.common.util.Assertions.checkState;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkState;
 import static java.lang.Math.min;
 import static java.lang.annotation.ElementType.TYPE_USE;
 
@@ -304,12 +304,14 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
   }
 
   @Override
-  public void onFlush() {
+  public void onFlush(StreamMetadata streamMetadata) {
     if (isActive()) {
       bytesPerFrame = inputAudioFormat.channelCount * 2;
       // Divide by 2 to allow the buffer to be split into two bytesPerFrame aligned parts.
       int maybeSilenceBufferSize =
-          alignToBytePerFrameBoundary(durationUsToFrames(minimumSilenceDurationUs) / 2) * 2;
+          alignToBytePerFrameBoundary(
+                  durationUsToFrames(minimumSilenceDurationUs) * bytesPerFrame / 2)
+              * 2;
       if (maybeSilenceBuffer.length != maybeSilenceBufferSize) {
         maybeSilenceBuffer = new byte[maybeSilenceBufferSize];
         contiguousOutputBuffer = new byte[maybeSilenceBufferSize];
@@ -480,7 +482,8 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
 
       checkState(
           bytesConsumed % bytesPerFrame == 0,
-          "bytesConsumed is not aligned to frame size: %s" + bytesConsumed);
+          "bytesConsumed is not aligned to frame size: %s",
+          bytesConsumed);
 
       checkState((sizeBeforeOutput >= bytesToOutput));
 
@@ -534,7 +537,7 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
   /** Copies elements from {@code data} to populate a new output buffer from the processor. */
   private void outputRange(byte[] data, int size, @VolumeChangeType int rampType) {
     checkArgument(
-        size % bytesPerFrame == 0, "byteOutput size is not aligned to frame size " + size);
+        size % bytesPerFrame == 0, "byteOutput size is not aligned to frame size %s", size);
 
     modifyVolume(data, size, rampType);
     replaceOutputBuffer(size).put(data, 0, size).flip();
@@ -630,7 +633,8 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
 
     checkArgument(
         sizeToOutput % bytesPerFrame == 0,
-        "sizeToOutput is not aligned to frame size: " + sizeToOutput);
+        "sizeToOutput is not aligned to frame size: %s",
+        sizeToOutput);
     checkState(maybeSilenceBufferStartIndex < maybeSilenceBuffer.length);
 
     outputRange(contiguousOutputBuffer, sizeToOutput, rampType);
@@ -645,6 +649,7 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
       return;
     }
 
+    int lastFrameIdx = (size / bytesPerFrame) - 1;
     for (int idx = 0; idx < size; idx += 2) {
       byte mostSignificantByte = sampleBuffer[idx + 1];
       byte leastSignificantByte = sampleBuffer[idx];
@@ -653,10 +658,10 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
       int volumeModificationPercentage;
       if (volumeChangeType == FADE_OUT) {
         volumeModificationPercentage =
-            calculateFadeOutPercentage(/* value= */ idx, /* max= */ size - 1);
+            calculateFadeOutPercentage(/* value= */ idx / bytesPerFrame, /* max= */ lastFrameIdx);
       } else if (volumeChangeType == FADE_IN) {
         volumeModificationPercentage =
-            calculateFadeInPercentage(/* value= */ idx, /* max= */ size - 1);
+            calculateFadeInPercentage(/* value= */ idx / bytesPerFrame, /* max= */ lastFrameIdx);
       } else {
         volumeModificationPercentage = minVolumeToKeepPercentageWhenMuting;
       }
@@ -667,12 +672,18 @@ public final class SilenceSkippingAudioProcessor extends BaseAudioProcessor {
   }
 
   private int calculateFadeOutPercentage(int value, int max) {
+    if (max == 0) {
+      return minVolumeToKeepPercentageWhenMuting;
+    }
     return ((minVolumeToKeepPercentageWhenMuting - 100) * ((AVOID_TRUNCATION_FACTOR * value) / max))
             / AVOID_TRUNCATION_FACTOR
         + 100;
   }
 
   private int calculateFadeInPercentage(int value, int max) {
+    if (max == 0) {
+      return 100;
+    }
     return (minVolumeToKeepPercentageWhenMuting
         + ((100 - minVolumeToKeepPercentageWhenMuting) * (AVOID_TRUNCATION_FACTOR * value) / max)
             / AVOID_TRUNCATION_FACTOR);

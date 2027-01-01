@@ -27,10 +27,12 @@ import androidx.annotation.Nullable;
 import androidx.annotation.RequiresApi;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
+import androidx.media3.common.util.ThrowingRunnable;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.decoder.CryptoInfo;
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.List;
 
 /**
  * Abstracts {@link MediaCodec} operations.
@@ -207,6 +209,20 @@ public interface MediaCodecAdapter {
   ByteBuffer getInputBuffer(int index);
 
   /**
+   * Uses an acquired input or output buffer (e.g. to read from or write data to it).
+   *
+   * <p>This can be used for error handling, e.g. to guarantee no operation can invalidate the
+   * buffer while it's being used by the application or downstream components.
+   *
+   * @param runnable The {@link ThrowingRunnable} utilizing an acquired buffer.
+   * @param <E> The type of exception thrown by {@code runnable}.
+   * @throws E If {@code runnable} throws an exception.
+   */
+  default <E extends Exception> void useBuffer(ThrowingRunnable<E> runnable) throws E {
+    runnable.run();
+  }
+
+  /**
    * Returns a read-only ByteBuffer for a dequeued output buffer index.
    *
    * @see MediaCodec#getOutputBuffer(int)
@@ -268,7 +284,6 @@ public interface MediaCodecAdapter {
    *
    * @see MediaCodec#setOnFrameRenderedListener
    */
-  @RequiresApi(23)
   void setOnFrameRenderedListener(OnFrameRenderedListener listener, Handler handler);
 
   /**
@@ -290,7 +305,6 @@ public interface MediaCodecAdapter {
    *
    * @see MediaCodec#setOutputSurface(Surface)
    */
-  @RequiresApi(23)
   void setOutputSurface(Surface surface);
 
   /**
@@ -325,4 +339,23 @@ public interface MediaCodecAdapter {
    */
   @RequiresApi(26)
   PersistableBundle getMetrics();
+
+  /**
+   * Subscribe to vendor parameters, so that these parameters will be present in {@link
+   * #getOutputFormat} and changes to these parameters generate output format change event.
+   *
+   * @see MediaCodec#subscribeToVendorParameters(List)
+   */
+  @RequiresApi(31)
+  void subscribeToVendorParameters(List<String> names);
+
+  /**
+   * Unsubscribe from vendor parameters, so that these parameters will not be present in {@link
+   * #getOutputFormat} and changes to these parameters no longer generate output format change
+   * event.
+   *
+   * @see MediaCodec#unsubscribeFromVendorParameters(List)
+   */
+  @RequiresApi(31)
+  void unsubscribeFromVendorParameters(List<String> names);
 }

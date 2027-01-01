@@ -15,23 +15,20 @@
  */
 package androidx.media3.exoplayer.hls;
 
-import static androidx.media3.common.util.Assertions.checkNotNull;
+import static com.google.common.base.Preconditions.checkNotNull;
 import static java.lang.annotation.ElementType.TYPE_USE;
 import static java.lang.annotation.RetentionPolicy.SOURCE;
 
 import android.os.Looper;
 import android.os.SystemClock;
-import android.util.Pair;
 import androidx.annotation.GuardedBy;
 import androidx.annotation.IntDef;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
 import androidx.media3.common.C;
 import androidx.media3.common.MediaItem;
-import androidx.media3.common.MediaItem.LiveConfiguration;
 import androidx.media3.common.MediaLibraryInfo;
 import androidx.media3.common.StreamKey;
-import androidx.media3.common.endeavor.DebugUtil;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.datasource.DataSource;
@@ -40,7 +37,6 @@ import androidx.media3.exoplayer.drm.DefaultDrmSessionManagerProvider;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
 import androidx.media3.exoplayer.drm.DrmSessionManagerProvider;
-import androidx.media3.exoplayer.endeavor.LiveEdgeManger;
 import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistParserFactory;
 import androidx.media3.exoplayer.hls.playlist.DefaultHlsPlaylistTracker;
 import androidx.media3.exoplayer.hls.playlist.FilteringHlsPlaylistParserFactory;
@@ -60,8 +56,10 @@ import androidx.media3.exoplayer.upstream.Allocator;
 import androidx.media3.exoplayer.upstream.CmcdConfiguration;
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.util.ReleasableExecutor;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.text.SubtitleParser;
+import com.google.common.base.Supplier;
 import com.google.errorprone.annotations.CanIgnoreReturnValue;
 import java.io.IOException;
 import java.lang.annotation.Documented;
@@ -119,6 +117,7 @@ public final class HlsMediaSource extends BaseMediaSource
     @Nullable private CmcdConfiguration.Factory cmcdConfigurationFactory;
     private DrmSessionManagerProvider drmSessionManagerProvider;
     private LoadErrorHandlingPolicy loadErrorHandlingPolicy;
+    @Nullable private Supplier<ReleasableExecutor> downloadExecutorSupplier;
 
     private boolean allowChunklessPreparation;
     private @MetadataType int metadataType;
@@ -172,9 +171,11 @@ public final class HlsMediaSource extends BaseMediaSource
       playlistTrackerFactory = DefaultHlsPlaylistTracker.FACTORY;
       loadErrorHandlingPolicy = new DefaultLoadErrorHandlingPolicy();
       compositeSequenceableLoaderFactory = new DefaultCompositeSequenceableLoaderFactory();
+      downloadExecutorSupplier = null;
       metadataType = METADATA_TYPE_ID3;
       elapsedRealTimeOffsetMs = C.TIME_UNSET;
       allowChunklessPreparation = true;
+      codecsToParseWithinGopSampleDependencies = C.VIDEO_CODEC_FLAG_H264 | C.VIDEO_CODEC_FLAG_H265;
       experimentalParseSubtitlesDuringExtraction(true);
     }
 
@@ -391,6 +392,13 @@ public final class HlsMediaSource extends BaseMediaSource
       return this;
     }
 
+    @CanIgnoreReturnValue
+    @Override
+    public Factory setDownloadExecutor(Supplier<ReleasableExecutor> downloadExecutor) {
+      this.downloadExecutorSupplier = downloadExecutor;
+      return this;
+    }
+
     /**
      * Returns a new {@link HlsMediaSource} using the current parameters.
      *
@@ -435,12 +443,14 @@ public final class HlsMediaSource extends BaseMediaSource
               hlsDataSourceFactory,
               loadErrorHandlingPolicy,
               playlistParserFactory,
-              cmcdConfiguration),
+              cmcdConfiguration,
+              downloadExecutorSupplier),
           elapsedRealTimeOffsetMs,
           allowChunklessPreparation,
           metadataType,
           useSessionKeys,
-          timestampAdjusterInitializationTimeoutMs);
+          timestampAdjusterInitializationTimeoutMs,
+          downloadExecutorSupplier);
     }
 
     @Override
@@ -461,7 +471,7 @@ public final class HlsMediaSource extends BaseMediaSource
   private final HlsPlaylistTracker playlistTracker;
   private final long elapsedRealTimeOffsetMs;
   private final long timestampAdjusterInitializationTimeoutMs;
-  private final LiveEdgeManger edgeManger;
+  @Nullable private final Supplier<ReleasableExecutor> downloadExecutorSupplier;
 
   private MediaItem.LiveConfiguration liveConfiguration;
   @Nullable private TransferListener mediaTransferListener;
@@ -482,7 +492,8 @@ public final class HlsMediaSource extends BaseMediaSource
       boolean allowChunklessPreparation,
       @MetadataType int metadataType,
       boolean useSessionKeys,
-      long timestampAdjusterInitializationTimeoutMs) {
+      long timestampAdjusterInitializationTimeoutMs,
+      @Nullable Supplier<ReleasableExecutor> downloadExecutorSupplier) {
     this.mediaItem = mediaItem;
     this.liveConfiguration = mediaItem.liveConfiguration;
     this.dataSourceFactory = dataSourceFactory;
@@ -497,7 +508,7 @@ public final class HlsMediaSource extends BaseMediaSource
     this.metadataType = metadataType;
     this.useSessionKeys = useSessionKeys;
     this.timestampAdjusterInitializationTimeoutMs = timestampAdjusterInitializationTimeoutMs;
-    this.edgeManger = new LiveEdgeManger();
+    this.downloadExecutorSupplier = downloadExecutorSupplier;
   }
 
   @Override
@@ -534,7 +545,8 @@ public final class HlsMediaSource extends BaseMediaSource
     playlistTracker.start(
         checkNotNull(getMediaItem().localConfiguration).uri,
         eventDispatcher,
-        /* primaryPlaylistListener= */ this);
+        /* primaryPlaylistListener= */ this,
+        getBandwidthMeter());
   }
 
   @Override
@@ -562,7 +574,8 @@ public final class HlsMediaSource extends BaseMediaSource
         metadataType,
         useSessionKeys,
         getPlayerId(),
-        timestampAdjusterInitializationTimeoutMs);
+        timestampAdjusterInitializationTimeoutMs,
+        downloadExecutorSupplier);
   }
 
   @Override
@@ -609,19 +622,13 @@ public final class HlsMediaSource extends BaseMediaSource
     long periodDurationUs =
         playlist.hasEndTag ? offsetFromInitialStartTimeUs + playlist.durationUs : C.TIME_UNSET;
     long liveEdgeOffsetUs = getLiveEdgeOffsetUs(playlist);
-    Pair<Boolean, Long> edgeAdjuster = edgeManger.report(liveEdgeOffsetUs);
     long targetLiveOffsetUs;
-    if (liveConfiguration.targetOffsetMs != C.TIME_UNSET && !edgeAdjuster.first) {
+    if (liveConfiguration.targetOffsetMs != C.TIME_UNSET) {
       // Media item has a defined target offset.
       targetLiveOffsetUs = Util.msToUs(liveConfiguration.targetOffsetMs);
     } else {
       // Decide target offset from playlist.
-      targetLiveOffsetUs = getTargetLiveOffsetUs(playlist, edgeAdjuster.second);
-      if (DebugUtil.isDebugLowLatencyAllowed()) {
-        DebugUtil.i("Set HLS targetLiveOffsetUs to " + targetLiveOffsetUs
-            + " with applyEdgeOffsetUs " + edgeAdjuster.second
-            + ", liveEdgeOffsetUs " + liveEdgeOffsetUs);
-      }
+      targetLiveOffsetUs = getTargetLiveOffsetUs(playlist, liveEdgeOffsetUs);
     }
     // Ensure target live offset is within the live window and greater than the live edge offset.
     targetLiveOffsetUs =
@@ -725,7 +732,8 @@ public final class HlsMediaSource extends BaseMediaSource
             && playlist.serverControl.holdBackUs == C.TIME_UNSET
             && playlist.serverControl.partHoldBackUs == C.TIME_UNSET;
     liveConfiguration =
-        new LiveConfiguration.Builder()
+        liveConfiguration
+            .buildUpon()
             .setTargetOffsetMs(Util.usToMs(targetLiveOffsetUs))
             .setMinPlaybackSpeed(disableSpeedAdjustment ? 1f : liveConfiguration.minPlaybackSpeed)
             .setMaxPlaybackSpeed(disableSpeedAdjustment ? 1f : liveConfiguration.maxPlaybackSpeed)

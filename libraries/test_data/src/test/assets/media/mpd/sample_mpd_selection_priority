@@ -40,7 +40,7 @@
     <BaseURL>https://test.com/5</BaseURL>
    </Representation>
   </AdaptationSet>
-  <!-- 5: max unsigned int, clamped. -->
+  <!-- 5: max unsigned int. -->
   <AdaptationSet id="5" mimeType="audio/mp4" lang="ja" selectionPriority="4294967295">
    <Representation id="6" codecs="mp4a.40.2" audioSamplingRate="48000" bandwidth="144000">
     <BaseURL>https://test.com/6</BaseURL>

@@ -32,6 +32,7 @@ import java.io.IOException;
 import org.junit.Ignore;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.robolectric.annotation.Config;
 
 /** Tests for {@link WebvttExtractor}. */
 @RunWith(AndroidJUnit4.class)
@@ -99,6 +100,8 @@ public class WebvttExtractorTest {
   }
 
   @Test
+  // TODO: b/507038184 - Suppressed due to dump file mismatch on SDK >= 33.
+  @Config(maxSdk = 32)
   @Ignore("Disabled due to our webvtt enhancement")
   public void read_handlesLargeCueTimestamps_withSubtitleParsingDuringExtraction()
       throws Exception {

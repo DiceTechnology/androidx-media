@@ -85,6 +85,18 @@ public final class SpliceInfoDecoderTest {
   }
 
   @Test
+  public void testUnknownDescriptorIsSkipped() {
+    // A private descriptor (tag 0x80) followed by an avail descriptor.
+    String scte35Hex = "FC302F00000000000000FFF00F05100000037F4FFEFE4F6CF80BB80000000E800543554549010005534150530A4ACD4FC2";
+    Metadata metadata = feedInputBuffer(Util.getBytesFromHexString(scte35Hex), 0, 0);
+
+    assertThat(metadata.length()).isEqualTo(1);
+    SpliceInsertCommand command = (SpliceInsertCommand) metadata.get(0);
+    assertThat(command.descriptorList).hasSize(1);
+    assertThat(command.descriptorList.get(0).identifier).isEqualTo("SAPS");
+  }
+
+  @Test
   public void testTimeSignalCueOut() {
     String scte35OutHex = "0xFC304100000000000000FFF00506FEFDCA599B002B00084355454900000014000553415053140218435545491055072B7FFD0000D512AE0C044D53474E300101EE33825C";
     Metadata metadata = feedInputBuffer(Util.getBytesFromHexString(scte35OutHex.substring(2)), 0, 0);

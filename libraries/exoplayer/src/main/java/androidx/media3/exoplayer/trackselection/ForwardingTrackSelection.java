@@ -82,21 +82,6 @@ public class ForwardingTrackSelection implements ExoTrackSelection {
   }
 
   @Override
-  public void useTwoPhaseSwitch() {
-    trackSelection.useTwoPhaseSwitch();
-  }
-
-  @Override
-  public int getSelectingIndexInTrackGroup() {
-    return trackSelection.getSelectingIndexInTrackGroup();
-  }
-
-  @Override
-  public void completeTwoPhaseSwitch() {
-    trackSelection.completeTwoPhaseSwitch();
-  }
-
-  @Override
   public void onPlaybackSpeed(float playbackSpeed) {
     trackSelection.onPlaybackSpeed(playbackSpeed);
   }
@@ -151,6 +136,11 @@ public class ForwardingTrackSelection implements ExoTrackSelection {
   @Override
   public boolean isTrackExcluded(int index, long nowMs) {
     return trackSelection.isTrackExcluded(index, nowMs);
+  }
+
+  @Override
+  public void clearTrackExclusions() {
+    trackSelection.clearTrackExclusions();
   }
 
   @Override

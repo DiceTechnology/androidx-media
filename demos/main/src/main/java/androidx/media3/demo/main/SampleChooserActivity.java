@@ -64,12 +64,9 @@ import androidx.media3.exoplayer.offline.DownloadService;
 import com.facebook.stetho.Stetho;
 import com.google.common.collect.ImmutableList;
 import com.google.common.collect.ImmutableMap;
-import io.reactivex.rxjava3.android.schedulers.AndroidSchedulers;
-import io.reactivex.rxjava3.schedulers.Schedulers;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
-import java.io.StringReader;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -138,7 +135,7 @@ public class SampleChooserActivity extends AppCompatActivity
 
     useExtensionRenderers = DemoUtil.useExtensionRenderers();
     downloadTracker = DemoUtil.getDownloadTracker(/* context= */ this);
-    loadOfficeSample(); // loadSample();
+    loadSample();
     startDownloadService();
   }
 
@@ -210,29 +207,6 @@ public class SampleChooserActivity extends AppCompatActivity
     checkNotNull(uris);
     SampleListLoader loaderTask = new SampleListLoader();
     loaderTask.execute(uris);
-  }
-
-  private void loadOfficeSample() {
-    // String url = "http://172.16.0.108:8899/exoplayer/media.exolist.fake.json";
-    String url = "https://jackdevqatest.s3.us-west-2.amazonaws.com/androidTV/media.exolist.fake.json";
-    FetchUtil.fetch(url)
-        .subscribeOn(Schedulers.io())
-        .observeOn(AndroidSchedulers.mainThread())
-        .subscribe(
-            body -> {
-              List<PlaylistGroup> groups = new ArrayList<>();
-              new SampleListLoader().readPlaylistGroups(new JsonReader(new StringReader(body)), groups);
-              String msg = "loaded " + groups.size() + " sample-groups from " + url;
-              Log.i(TAG, msg);
-              Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
-              onPlaylistGroups(groups, false);
-            },
-            error -> {
-              String msg = "loaded asset media.exolist.json, failed to load " + url;
-              Log.i(TAG, msg, error);
-              Toast.makeText(getApplicationContext(), msg, Toast.LENGTH_LONG).show();
-              loadSample();
-            });
   }
 
   private void onPlaylistGroups(final List<PlaylistGroup> groups, boolean sawError) {

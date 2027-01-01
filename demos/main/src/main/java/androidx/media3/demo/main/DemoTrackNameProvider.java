@@ -1,12 +1,13 @@
 package androidx.media3.demo.main;
 
+import static com.google.common.base.Preconditions.checkNotNull;
+
 import android.content.res.Resources;
 import android.text.TextUtils;
 import androidx.annotation.Nullable;
 import androidx.media3.common.C;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
-import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.UnstableApi;
 import androidx.media3.common.util.Util;
 import androidx.media3.exoplayer.endeavor.TrackCollector;
@@ -24,7 +25,7 @@ public class DemoTrackNameProvider implements TrackNameProvider {
    * @param resources Resources from which to obtain strings.
    */
   public DemoTrackNameProvider(Resources resources) {
-    this.resources = Assertions.checkNotNull(resources);
+    this.resources = checkNotNull(resources);
   }
 
   @Override
@@ -54,8 +55,8 @@ public class DemoTrackNameProvider implements TrackNameProvider {
     }
     @Nullable String language = format.language;
     return (language == null || language.trim().isEmpty())
-        ? resources.getString(R.string.exo_track_unknown)
-        : resources.getString(R.string.exo_track_unknown_name, language);
+        ? resources.getString(androidx.media3.ui.R.string.exo_track_unknown)
+        : resources.getString(androidx.media3.ui.R.string.exo_track_unknown_name, language);
   }
 
   private String buildGroupString(Format format) {
@@ -67,14 +68,14 @@ public class DemoTrackNameProvider implements TrackNameProvider {
     int height = format.height;
     return width == Format.NO_VALUE || height == Format.NO_VALUE
         ? ""
-        : resources.getString(R.string.exo_track_resolution, width, height);
+        : resources.getString(androidx.media3.ui.R.string.exo_track_resolution, width, height);
   }
 
   private String buildBitrateString(Format format) {
     int bitrate = format.bitrate;
     return bitrate == Format.NO_VALUE
         ? ""
-        : resources.getString(R.string.exo_track_bitrate, bitrate / 1000000f);
+        : resources.getString(androidx.media3.ui.R.string.exo_track_bitrate, bitrate / 1000000f);
   }
 
   private String buildAudioChannelString(Format format) {
@@ -84,16 +85,16 @@ public class DemoTrackNameProvider implements TrackNameProvider {
     }
     switch (channelCount) {
       case 1:
-        return resources.getString(R.string.exo_track_mono);
+        return resources.getString(androidx.media3.ui.R.string.exo_track_mono);
       case 2:
-        return resources.getString(R.string.exo_track_stereo);
+        return resources.getString(androidx.media3.ui.R.string.exo_track_stereo);
       case 6:
       case 7:
-        return resources.getString(R.string.exo_track_surround_5_point_1);
+        return resources.getString(androidx.media3.ui.R.string.exo_track_surround_5_point_1);
       case 8:
-        return resources.getString(R.string.exo_track_surround_7_point_1);
+        return resources.getString(androidx.media3.ui.R.string.exo_track_surround_7_point_1);
       default:
-        return resources.getString(R.string.exo_track_surround);
+        return resources.getString(androidx.media3.ui.R.string.exo_track_surround);
     }
   }
 
@@ -132,17 +133,17 @@ public class DemoTrackNameProvider implements TrackNameProvider {
   private String buildRoleString(Format format) {
     String roles = "";
     if ((format.roleFlags & C.ROLE_FLAG_ALTERNATE) != 0) {
-      roles = resources.getString(R.string.exo_track_role_alternate);
+      roles = resources.getString(androidx.media3.ui.R.string.exo_track_role_alternate);
     }
     if ((format.roleFlags & C.ROLE_FLAG_SUPPLEMENTARY) != 0) {
-      roles = joinWithSeparator(roles, resources.getString(R.string.exo_track_role_supplementary));
+      roles = joinWithSeparator(roles, resources.getString(androidx.media3.ui.R.string.exo_track_role_supplementary));
     }
     if ((format.roleFlags & C.ROLE_FLAG_COMMENTARY) != 0) {
-      roles = joinWithSeparator(roles, resources.getString(R.string.exo_track_role_commentary));
+      roles = joinWithSeparator(roles, resources.getString(androidx.media3.ui.R.string.exo_track_role_commentary));
     }
     if ((format.roleFlags & (C.ROLE_FLAG_CAPTION | C.ROLE_FLAG_DESCRIBES_MUSIC_AND_SOUND)) != 0) {
       roles =
-          joinWithSeparator(roles, resources.getString(R.string.exo_track_role_closed_captions));
+          joinWithSeparator(roles, resources.getString(androidx.media3.ui.R.string.exo_track_role_closed_captions));
     }
     return roles;
   }
@@ -154,7 +155,7 @@ public class DemoTrackNameProvider implements TrackNameProvider {
         if (TextUtils.isEmpty(itemList)) {
           itemList = item;
         } else {
-          itemList = resources.getString(R.string.exo_item_list, itemList, item);
+          itemList = resources.getString(androidx.media3.ui.R.string.exo_item_list, itemList, item);
         }
       }
     }

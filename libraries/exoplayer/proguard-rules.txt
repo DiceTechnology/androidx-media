@@ -5,8 +5,8 @@
 -keepclassmembers class androidx.media3.decoder.vp9.LibvpxVideoRenderer {
   <init>(long, android.os.Handler, androidx.media3.exoplayer.video.VideoRendererEventListener, int);
 }
--dontnote androidx.media3.decoder.av1.Libgav1VideoRenderer
--keepclassmembers class androidx.media3.decoder.av1.Libgav1VideoRenderer {
+-dontnote androidx.media3.decoder.av1.Libdav1dVideoRenderer
+-keepclassmembers class androidx.media3.decoder.av1.Libdav1dVideoRenderer {
   <init>(long, android.os.Handler, androidx.media3.exoplayer.video.VideoRendererEventListener, int);
 }
 -dontnote androidx.media3.decoder.ffmpeg.ExperimentalFfmpegVideoRenderer
@@ -21,9 +21,16 @@
 -keepclassmembers class androidx.media3.decoder.flac.LibflacAudioRenderer {
   <init>(android.os.Handler, androidx.media3.exoplayer.audio.AudioRendererEventListener, androidx.media3.exoplayer.audio.AudioSink);
 }
--dontnote androidx.media3.decoder.iamf.LibiamfAudioRenderer
--keepclassmembers class androidx.media3.decoder.iamf.LibiamfAudioRenderer {
-  <init>(android.content.Context, android.os.Handler, androidx.media3.exoplayer.audio.AudioRendererEventListener, androidx.media3.exoplayer.audio.AudioSink);
+-dontnote androidx.media3.decoder.iamf.IamfAudioRenderer$Builder
+-keepclasseswithmembers class androidx.media3.decoder.iamf.IamfAudioRenderer$Builder {
+  <init>(androidx.media3.exoplayer.audio.AudioSink);
+  androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setEventHandlerAndListener(android.os.Handler, androidx.media3.exoplayer.audio.AudioRendererEventListener);
+  androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setOutputSampleType(int);
+  androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setChannelOrdering(int);
+  androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setRequestedOutputLayout(int);
+  androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setRequestedMixPresentationId(long);
+  androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setEnableIntegratedBinaural(boolean);
+  androidx.media3.decoder.iamf.IamfAudioRenderer build();
 }
 -dontnote androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 -keepclassmembers class androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer {
@@ -70,24 +77,34 @@
   <init>();
 }
 
-# Constructors and methods accessed via reflection in PlaybackVideoGraphWrapper
--dontnote androidx.media3.effect.SingleInputVideoGraph$Factory
+# Conditional keeps for constructors and methods accessed via reflection in PlaybackVideoGraphWrapper
+-if class * implements androidx.media3.exoplayer.ExoPlayer {
+    public void setVideoEffects(java.util.List);
+}
 -keepclasseswithmembers class androidx.media3.effect.SingleInputVideoGraph$Factory {
   <init>(androidx.media3.common.VideoFrameProcessor$Factory);
 }
--dontnote androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder
+
+-if class * implements androidx.media3.exoplayer.ExoPlayer {
+    public void setVideoEffects(java.util.List);
+}
 -keepclasseswithmembers class androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder {
+  <init>();
   androidx.media3.effect.DefaultVideoFrameProcessor$Factory build();
   androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder setEnableReplayableCache(boolean);
 }
+
+# These notes are independent of the keep rules
+-dontnote androidx.media3.effect.SingleInputVideoGraph$Factory
+-dontnote androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder
 
 # repackaged
 -dontnote es.androidx.media3.decoder.vp9.LibvpxVideoRenderer
 -keepclassmembers class es.androidx.media3.decoder.vp9.LibvpxVideoRenderer {
   <init>(long, android.os.Handler, es.androidx.media3.exoplayer.video.VideoRendererEventListener, int);
 }
--dontnote es.androidx.media3.decoder.av1.Libgav1VideoRenderer
--keepclassmembers class es.androidx.media3.decoder.av1.Libgav1VideoRenderer {
+-dontnote es.androidx.media3.decoder.av1.Libdav1dVideoRenderer
+-keepclassmembers class es.androidx.media3.decoder.av1.Libdav1dVideoRenderer {
   <init>(long, android.os.Handler, es.androidx.media3.exoplayer.video.VideoRendererEventListener, int);
 }
 -dontnote es.androidx.media3.decoder.ffmpeg.ExperimentalFfmpegVideoRenderer
@@ -102,26 +119,41 @@
 -keepclassmembers class es.androidx.media3.decoder.flac.LibflacAudioRenderer {
   <init>(android.os.Handler, es.androidx.media3.exoplayer.audio.AudioRendererEventListener, es.androidx.media3.exoplayer.audio.AudioSink);
 }
+-dontnote es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder
+-keepclasseswithmembers class es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder {
+  <init>(es.androidx.media3.exoplayer.audio.AudioSink);
+  es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setEventHandlerAndListener(android.os.Handler, es.androidx.media3.exoplayer.audio.AudioRendererEventListener);
+  es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setOutputSampleType(int);
+  es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setChannelOrdering(int);
+  es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setRequestedOutputLayout(int);
+  es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setRequestedMixPresentationId(long);
+  es.androidx.media3.decoder.iamf.IamfAudioRenderer$Builder setEnableIntegratedBinaural(boolean);
+  es.androidx.media3.decoder.iamf.IamfAudioRenderer build();
+}
 -dontnote es.androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 -keepclassmembers class es.androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer {
   <init>(android.os.Handler, es.androidx.media3.exoplayer.audio.AudioRendererEventListener, es.androidx.media3.exoplayer.audio.AudioSink);
 }
 -dontnote es.androidx.media3.decoder.midi.MidiRenderer
 -keepclassmembers class es.androidx.media3.decoder.midi.MidiRenderer {
-  <init>(android.content.Context);
+  <init>(android.content.Context, android.os.Handler, es.androidx.media3.exoplayer.audio.AudioRendererEventListener, es.androidx.media3.exoplayer.audio.AudioSink);
+}
+-dontnote es.androidx.media3.decoder.mpegh.MpeghAudioRenderer
+-keepclassmembers class es.androidx.media3.decoder.mpegh.MpeghAudioRenderer {
+  <init>(android.os.Handler, es.androidx.media3.exoplayer.audio.AudioRendererEventListener, es.androidx.media3.exoplayer.audio.AudioSink);
 }
 
--dontnote es.androidx.media3.exoplayer.dash.offline.DashDownloader
--keepclassmembers class es.androidx.media3.exoplayer.dash.offline.DashDownloader {
-  <init>(es.androidx.media3.common.MediaItem, es.androidx.media3.datasource.cache.CacheDataSource$Factory, java.util.concurrent.Executor);
+-dontnote es.androidx.media3.exoplayer.dash.offline.DashDownloader$Factory
+-keepclassmembers class es.androidx.media3.exoplayer.dash.offline.DashDownloader$Factory {
+  <init>(es.androidx.media3.datasource.cache.CacheDataSource$Factory);
 }
--dontnote es.androidx.media3.exoplayer.hls.offline.HlsDownloader
--keepclassmembers class es.androidx.media3.exoplayer.hls.offline.HlsDownloader {
-  <init>(es.androidx.media3.common.MediaItem, es.androidx.media3.datasource.cache.CacheDataSource$Factory, java.util.concurrent.Executor);
+-dontnote es.androidx.media3.exoplayer.hls.offline.HlsDownloader$Factory
+-keepclassmembers class es.androidx.media3.exoplayer.hls.offline.HlsDownloader$Factory {
+  <init>(es.androidx.media3.datasource.cache.CacheDataSource$Factory);
 }
--dontnote es.androidx.media3.exoplayer.smoothstreaming.offline.SsDownloader
--keepclassmembers class es.androidx.media3.exoplayer.smoothstreaming.offline.SsDownloader {
-  <init>(es.androidx.media3.common.MediaItem, es.androidx.media3.datasource.cache.CacheDataSource$Factory, java.util.concurrent.Executor);
+-dontnote es.androidx.media3.exoplayer.smoothstreaming.offline.SsDownloader$Factory
+-keepclassmembers class es.androidx.media3.exoplayer.smoothstreaming.offline.SsDownloader$Factory {
+  <init>(es.androidx.media3.datasource.cache.CacheDataSource$Factory);
 }
 
 -dontnote es.androidx.media3.exoplayer.dash.DashMediaSource$Factory
@@ -141,11 +173,21 @@
   <init>();
 }
 
--dontnote es.androidx.media3.effect.PreviewingSingleInputVideoGraph$Factory
--keepclasseswithmembers class es.androidx.media3.effect.PreviewingSingleInputVideoGraph$Factory {
+-if class * implements es.androidx.media3.exoplayer.ExoPlayer {
+    public void setVideoEffects(java.util.List);
+}
+-keepclasseswithmembers class es.androidx.media3.effect.SingleInputVideoGraph$Factory {
   <init>(es.androidx.media3.common.VideoFrameProcessor$Factory);
 }
--dontnote es.androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder
--keepclasseswithmembers class es.androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder {
-  es.androidx.media3.effect.DefaultVideoFrameProcessor$Factory build();
+
+-if class * implements es.androidx.media3.exoplayer.ExoPlayer {
+    public void setVideoEffects(java.util.List);
 }
+-keepclasseswithmembers class es.androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder {
+  <init>();
+  es.androidx.media3.effect.DefaultVideoFrameProcessor$Factory build();
+  es.androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder setEnableReplayableCache(boolean);
+}
+
+-dontnote es.androidx.media3.effect.SingleInputVideoGraph$Factory
+-dontnote es.androidx.media3.effect.DefaultVideoFrameProcessor$Factory$Builder

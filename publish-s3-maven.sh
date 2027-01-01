@@ -49,6 +49,10 @@ export AWS_SESSION_TOKEN="$AWS_SESSION_TOKEN"
 
 # Publish
 ./gradlew publish
+if [[ $? -ne 0 ]]; then
+  echo "Gradle publish failed."
+  exit 1
+fi
 
 # Publish repackaged version (-mod)
 ./gradlew publish -Prepackage=true -x test -x lintDebug

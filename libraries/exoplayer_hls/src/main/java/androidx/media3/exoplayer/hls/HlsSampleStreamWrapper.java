@@ -18,7 +18,9 @@ package androidx.media3.exoplayer.hls;
 import static androidx.media3.exoplayer.hls.HlsChunkSource.CHUNK_PUBLICATION_STATE_PRELOAD;
 import static androidx.media3.exoplayer.hls.HlsChunkSource.CHUNK_PUBLICATION_STATE_PUBLISHED;
 import static androidx.media3.exoplayer.hls.HlsChunkSource.CHUNK_PUBLICATION_STATE_REMOVED;
-import static androidx.media3.exoplayer.trackselection.TrackSelectionUtil.createFallbackOptions;
+import static com.google.common.base.Preconditions.checkArgument;
+import static com.google.common.base.Preconditions.checkNotNull;
+import static com.google.common.base.Preconditions.checkState;
 import static com.google.common.collect.Iterables.getLast;
 import static java.lang.Math.max;
 import static java.lang.Math.min;
@@ -36,7 +38,6 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.ParserException;
 import androidx.media3.common.TrackGroup;
 import androidx.media3.common.endeavor.WebUtil;
-import androidx.media3.common.util.Assertions;
 import androidx.media3.common.util.Log;
 import androidx.media3.common.util.NullableType;
 import androidx.media3.common.util.ParsableByteArray;
@@ -49,6 +50,7 @@ import androidx.media3.exoplayer.SeekParameters;
 import androidx.media3.exoplayer.drm.DrmSession;
 import androidx.media3.exoplayer.drm.DrmSessionEventListener;
 import androidx.media3.exoplayer.drm.DrmSessionManager;
+import androidx.media3.exoplayer.hls.playlist.HlsRedundantGroup;
 import androidx.media3.exoplayer.source.LoadEventInfo;
 import androidx.media3.exoplayer.source.MediaLoadData;
 import androidx.media3.exoplayer.source.MediaSourceEventListener;
@@ -66,6 +68,7 @@ import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo;
 import androidx.media3.exoplayer.upstream.Loader;
 import androidx.media3.exoplayer.upstream.Loader.LoadErrorAction;
+import androidx.media3.exoplayer.util.ReleasableExecutor;
 import androidx.media3.extractor.DiscardingTrackOutput;
 import androidx.media3.extractor.Extractor;
 import androidx.media3.extractor.ExtractorOutput;
@@ -187,6 +190,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   private boolean pendingResetUpstreamFormats;
   private boolean seenFirstTrackSelection;
   private boolean loadingFinished;
+  private long endPositionUs;
 
   // Accessed only by the loading thread.
   private boolean tracksEnded;
@@ -213,6 +217,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
    * @param loadErrorHandlingPolicy A {@link LoadErrorHandlingPolicy}.
    * @param mediaSourceEventDispatcher A dispatcher to notify of {@link MediaSourceEventListener}
    *     events.
+   * @param downloadExecutor A {@link ReleasableExecutor} that is used for loading the media.
    */
   public HlsSampleStreamWrapper(
       String uid,
@@ -227,7 +232,8 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       DrmSessionEventListener.EventDispatcher drmEventDispatcher,
       LoadErrorHandlingPolicy loadErrorHandlingPolicy,
       MediaSourceEventListener.EventDispatcher mediaSourceEventDispatcher,
-      @HlsMediaSource.MetadataType int metadataType) {
+      @HlsMediaSource.MetadataType int metadataType,
+      @Nullable ReleasableExecutor downloadExecutor) {
     this.uid = uid;
     this.trackType = trackType;
     this.callback = callback;
@@ -240,7 +246,10 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     this.loadErrorHandlingPolicy = loadErrorHandlingPolicy;
     this.mediaSourceEventDispatcher = mediaSourceEventDispatcher;
     this.metadataType = metadataType;
-    loader = new Loader("Loader:HlsSampleStreamWrapper");
+    loader =
+        downloadExecutor != null
+            ? new Loader(downloadExecutor)
+            : new Loader("Loader:HlsSampleStreamWrapper");
     nextChunkHolder = new HlsChunkSource.HlsChunkHolder();
     sampleQueueTrackIds = new int[0];
     sampleQueueMappingDoneByType = new HashSet<>(MAPPABLE_TYPES.size());
@@ -261,6 +270,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     handler = Util.createHandlerForCurrentLooper();
     lastSeekPositionUs = positionUs;
     pendingResetPositionUs = positionUs;
+    endPositionUs = C.TIME_END_OF_SOURCE;
   }
 
   public void continuePreparing() {
@@ -309,7 +319,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
   public int bindSampleQueueToSampleStream(int trackGroupIndex) {
     assertIsPrepared();
-    Assertions.checkNotNull(trackGroupToSampleQueueIndex);
+    checkNotNull(trackGroupToSampleQueueIndex);
 
     int sampleQueueIndex = trackGroupToSampleQueueIndex[trackGroupIndex];
     if (sampleQueueIndex == C.INDEX_UNSET) {
@@ -327,10 +337,12 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
   public void unbindSampleQueue(int trackGroupIndex) {
     assertIsPrepared();
-    Assertions.checkNotNull(trackGroupToSampleQueueIndex);
+    checkNotNull(trackGroupToSampleQueueIndex);
     int sampleQueueIndex = trackGroupToSampleQueueIndex[trackGroupIndex];
-    Assertions.checkState(sampleQueuesEnabledStates[sampleQueueIndex]);
-    sampleQueuesEnabledStates[sampleQueueIndex] = false;
+    if (sampleQueueIndex >= 0) {
+      checkState(sampleQueuesEnabledStates[sampleQueueIndex]);
+      sampleQueuesEnabledStates[sampleQueueIndex] = false;
+    }
   }
 
   /**
@@ -398,8 +410,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         if (trackGroupToSampleQueueIndex != null) {
           ((HlsSampleStream) streams[i]).bindSampleQueue();
           // If there's still a chance of avoiding a seek, try and seek within the sample queue.
-          if (!seekRequired) {
-            SampleQueue sampleQueue = sampleQueues[trackGroupToSampleQueueIndex[trackGroupIndex]];
+          int sampleQueueIndex = trackGroupToSampleQueueIndex[trackGroupIndex];
+          if (!seekRequired && sampleQueueIndex >= 0) {
+            SampleQueue sampleQueue = sampleQueues[sampleQueueIndex];
             // A seek can be avoided if we haven't read any samples yet (e.g. for the first track
             // selection) or we are able to seek to the current playback position in the sample
             // queue. In all other cases a seek is required.
@@ -444,7 +457,6 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
               C.TIME_UNSET,
               readOnlyMediaChunks,
               mediaChunkIterators);
-          primaryTrackSelection.completeTwoPhaseSwitch();
           int chunkIndex = chunkSource.getTrackGroup().indexOf(lastMediaChunk.trackFormat);
           if (primaryTrackSelection.getSelectedIndexInTrackGroup() != chunkIndex) {
             // This is the first selection and the chunk loaded during preparation does not match
@@ -611,22 +623,18 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   public boolean onPlaylistError(Uri playlistUrl, LoadErrorInfo loadErrorInfo, boolean forceRetry) {
     if (!chunkSource.obtainsChunksForPlaylist(playlistUrl)) {
       // Return early if the chunk source doesn't deliver chunks for the failing playlist.
-      return true;
+      return false;
     }
-    long exclusionDurationMs = C.TIME_UNSET;
+    @Nullable LoadErrorHandlingPolicy.FallbackSelection fallbackSelection = null;
     if (!forceRetry) {
-      @Nullable
-      LoadErrorHandlingPolicy.FallbackSelection fallbackSelection =
-          loadErrorHandlingPolicy.getFallbackSelectionFor(
-              createFallbackOptions(chunkSource.getTrackSelection()), loadErrorInfo);
-      if (fallbackSelection != null
-          && fallbackSelection.type == LoadErrorHandlingPolicy.FALLBACK_TYPE_TRACK) {
-        exclusionDurationMs = fallbackSelection.exclusionDurationMs;
-      }
+      LoadErrorHandlingPolicy.FallbackOptions fallbackOptions =
+          chunkSource.createFallbackOptions(playlistUrl);
+      fallbackSelection =
+          loadErrorHandlingPolicy.getFallbackSelectionFor(fallbackOptions, loadErrorInfo);
     }
     // We must call ChunkSource.onPlaylistError in any case to give the chunk source the chance to
     // mark the playlist as failing.
-    return chunkSource.onPlaylistError(playlistUrl, exclusionDurationMs);
+    return chunkSource.onPlaylistError(playlistUrl, fallbackSelection);
   }
 
   /** Returns whether the primary sample stream is {@link C#TRACK_TYPE_VIDEO}. */
@@ -699,7 +707,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     int result =
         sampleQueues[sampleQueueIndex].read(formatHolder, buffer, readFlags, loadingFinished);
     if (result == C.RESULT_FORMAT_READ) {
-      Format format = Assertions.checkNotNull(formatHolder.format);
+      Format format = checkNotNull(formatHolder.format);
       if (sampleQueueIndex == primarySampleQueueIndex) {
         // Fill in primary sample format with information from the track format.
         int chunkUid = Ints.checkedCast(sampleQueues[sampleQueueIndex].peekSourceId());
@@ -710,7 +718,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         Format trackFormat =
             chunkIndex < mediaChunks.size()
                 ? mediaChunks.get(chunkIndex).trackFormat
-                : Assertions.checkNotNull(upstreamTrackFormat);
+                : checkNotNull(upstreamTrackFormat);
         format = format.withManifestFormatInfo(trackFormat);
       }
       formatHolder.format = format;
@@ -736,6 +744,34 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
     sampleQueue.skip(skipCount);
     return skipCount;
+  }
+
+  /**
+   * Sets the end position at which the period stops loading and providing samples.
+   *
+   * <p>If a value other than {@link C#TIME_END_OF_SOURCE} is set, the implementation will stop
+   * returning samples from the created {@link SampleStream} instances beyond the specified end
+   * position and mark further reads with {@link C#BUFFER_FLAG_END_OF_STREAM}. The stream may return
+   * additional out of order samples required for decoding.
+   *
+   * @param endPositionUs The requested end position, in microseconds, or {@link
+   *     C#TIME_END_OF_SOURCE} to not set an end position.
+   */
+  public void setEndPositionUs(long endPositionUs) {
+    boolean continueLoadingNeeded =
+        loadingFinished
+            && this.endPositionUs != C.TIME_END_OF_SOURCE
+            && (endPositionUs == C.TIME_END_OF_SOURCE || endPositionUs > this.endPositionUs);
+    this.endPositionUs = endPositionUs;
+    if (sampleQueuesBuilt) {
+      for (HlsSampleQueue sampleQueue : sampleQueues) {
+        sampleQueue.setReadEndTimeUs(endPositionUs);
+      }
+    }
+    if (continueLoadingNeeded) {
+      loadingFinished = false;
+      callback.onContinueLoadingRequested(this);
+    }
   }
 
   // SequenceableLoader implementation
@@ -821,7 +857,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     @Nullable Chunk loadable = nextChunkHolder.chunk;
     @Nullable Uri playlistUrlToLoad = nextChunkHolder.playlistUrl;
 
-    if (endOfStream) {
+    boolean nextChunkBeyondEndPositionUs =
+        loadable != null
+            && endPositionUs != C.TIME_END_OF_SOURCE
+            && loadable.startTimeUs >= endPositionUs;
+    if (endOfStream || nextChunkBeyondEndPositionUs) {
       pendingResetPositionUs = C.TIME_UNSET;
       loadingFinished = true;
       return true;
@@ -884,8 +924,14 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
 
     if (loader.isLoading()) {
-      Assertions.checkNotNull(loadingChunk);
-      if (chunkSource.shouldCancelLoad(positionUs, loadingChunk, readOnlyMediaChunks)) {
+      Chunk loadingChunk = checkNotNull(this.loadingChunk);
+      if (isMediaChunk(loadingChunk)
+          && !canDiscardUpstreamMediaChunksFromIndex(mediaChunks.size() - 1)) {
+        // Can't cancel anymore because the renderers have read from this chunk.
+        return;
+      }
+      if ((endPositionUs != C.TIME_END_OF_SOURCE && loadingChunk.startTimeUs >= endPositionUs)
+          || chunkSource.shouldCancelLoad(positionUs, loadingChunk, readOnlyMediaChunks)) {
         loader.cancelLoading();
       }
       return;
@@ -901,9 +947,23 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       discardUpstream(newQueueSize);
     }
 
-    int preferredQueueSize = chunkSource.getPreferredQueueSize(positionUs, readOnlyMediaChunks);
+    int preferredQueueSize =
+        min(mediaChunks.size(), chunkSource.getPreferredQueueSize(positionUs, readOnlyMediaChunks));
+    boolean discardedDataBeyondEndPositionUs = false;
+    if (endPositionUs != C.TIME_END_OF_SOURCE) {
+      while (preferredQueueSize > 0
+          && mediaChunks.get(preferredQueueSize - 1).startTimeUs >= endPositionUs) {
+        preferredQueueSize--;
+        discardedDataBeyondEndPositionUs = true;
+      }
+    }
     if (preferredQueueSize < mediaChunks.size()) {
       discardUpstream(preferredQueueSize);
+    }
+
+    if (discardedDataBeyondEndPositionUs) {
+      pendingResetPositionUs = C.TIME_UNSET;
+      loadingFinished = true;
     }
   }
 
@@ -912,19 +972,18 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   @Override
   public void onLoadStarted(
       Chunk loadable, long elapsedRealtimeMs, long loadDurationMs, int retryCount) {
-    LoadEventInfo loadEventInfo =
-        retryCount == 0
-            ? new LoadEventInfo(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
-            : new LoadEventInfo(
-                loadable.loadTaskId,
-                loadable.dataSpec,
-                loadable.getUri(),
-                loadable.getResponseHeaders(),
-                elapsedRealtimeMs,
-                loadDurationMs,
-                loadable.bytesLoaded());
+    LoadEventInfo.Builder loadEventInfo =
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setSteeredPathwayId(loadable.steeredPathwayId);
+    if (retryCount != 0) {
+      loadEventInfo
+          .setUri(loadable.getUri())
+          .setResponseHeaders(loadable.getResponseHeaders())
+          .setLoadDurationMs(loadDurationMs)
+          .setBytesLoaded(loadable.bytesLoaded());
+    }
     mediaSourceEventDispatcher.loadStarted(
-        loadEventInfo,
+        loadEventInfo.build(),
         loadable.type,
         trackType,
         loadable.trackFormat,
@@ -940,14 +999,13 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     loadingChunk = null;
     chunkSource.onChunkLoadCompleted(loadable);
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setSteeredPathwayId(loadable.steeredPathwayId)
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     long endTimeUs = loadable.endTimeUs;
     if (endTimeUs <= loadable.startTimeUs) {
@@ -977,14 +1035,13 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       Chunk loadable, long elapsedRealtimeMs, long loadDurationMs, boolean released) {
     loadingChunk = null;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            loadable.bytesLoaded());
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setSteeredPathwayId(loadable.steeredPathwayId)
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(loadable.bytesLoaded())
+            .build();
     loadErrorHandlingPolicy.onLoadTaskConcluded(loadable.loadTaskId);
     mediaSourceEventDispatcher.loadCanceled(
         loadEventInfo,
@@ -1025,16 +1082,14 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
       }
     }
     long bytesLoaded = loadable.bytesLoaded();
-    boolean exclusionSucceeded = false;
     LoadEventInfo loadEventInfo =
-        new LoadEventInfo(
-            loadable.loadTaskId,
-            loadable.dataSpec,
-            loadable.getUri(),
-            loadable.getResponseHeaders(),
-            elapsedRealtimeMs,
-            loadDurationMs,
-            bytesLoaded);
+        new LoadEventInfo.Builder(loadable.loadTaskId, loadable.dataSpec, elapsedRealtimeMs)
+            .setUri(loadable.getUri())
+            .setSteeredPathwayId(loadable.steeredPathwayId)
+            .setResponseHeaders(loadable.getResponseHeaders())
+            .setLoadDurationMs(loadDurationMs)
+            .setBytesLoaded(bytesLoaded)
+            .build();
     MediaLoadData mediaLoadData =
         new MediaLoadData(
             loadable.type,
@@ -1047,20 +1102,17 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     LoadErrorInfo loadErrorInfo =
         new LoadErrorInfo(loadEventInfo, mediaLoadData, error, errorCount);
     LoadErrorAction loadErrorAction;
+    LoadErrorHandlingPolicy.FallbackOptions fallbackOptions =
+        chunkSource.createFallbackOptions(loadable);
     @Nullable
     LoadErrorHandlingPolicy.FallbackSelection fallbackSelection =
-        loadErrorHandlingPolicy.getFallbackSelectionFor(
-            createFallbackOptions(chunkSource.getTrackSelection()), loadErrorInfo);
-    if (fallbackSelection != null
-        && fallbackSelection.type == LoadErrorHandlingPolicy.FALLBACK_TYPE_TRACK) {
-      exclusionSucceeded =
-          chunkSource.maybeExcludeTrack(loadable, fallbackSelection.exclusionDurationMs);
-    }
+        loadErrorHandlingPolicy.getFallbackSelectionFor(fallbackOptions, loadErrorInfo);
+    boolean exclusionSucceeded = chunkSource.onChunkError(loadable, fallbackSelection);
 
     if (exclusionSucceeded) {
       if (isMediaChunk && bytesLoaded == 0) {
         HlsMediaChunk removed = mediaChunks.remove(mediaChunks.size() - 1);
-        Assertions.checkState(removed == loadable);
+        checkState(removed == loadable);
         if (mediaChunks.isEmpty()) {
           pendingResetPositionUs = lastSeekPositionUs;
         } else {
@@ -1130,7 +1182,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   }
 
   private void discardUpstream(int preferredQueueSize) {
-    Assertions.checkState(!loader.isLoading());
+    checkState(!loader.isLoading());
 
     int newQueueSize = C.LENGTH_UNSET;
     for (int i = preferredQueueSize; i < mediaChunks.size(); i++) {
@@ -1146,7 +1198,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     long endTimeUs = getLastMediaChunk().endTimeUs;
     HlsMediaChunk firstRemovedChunk = discardUpstreamMediaChunksFromIndex(newQueueSize);
     if (mediaChunks.isEmpty()) {
-      pendingResetPositionUs = lastSeekPositionUs;
+      pendingResetPositionUs = max(lastSeekPositionUs, firstRemovedChunk.startTimeUs);
     } else {
       getLast(mediaChunks).invalidateExtractor();
     }
@@ -1208,7 +1260,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
    */
   @Nullable
   private TrackOutput getMappedTrackOutput(int id, int type) {
-    Assertions.checkArgument(MAPPABLE_TYPES.contains(type));
+    checkArgument(MAPPABLE_TYPES.contains(type));
     int sampleQueueIndex = sampleQueueIndicesByType.get(type, C.INDEX_UNSET);
     if (sampleQueueIndex == C.INDEX_UNSET) {
       return null;
@@ -1328,6 +1380,11 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     }
   }
 
+  /** Returns the redundant groups for this sample stream wrapper. */
+  public ImmutableList<HlsRedundantGroup> getRedundantGroups() {
+    return chunkSource.getRedundantGroups();
+  }
+
   // Internal methods.
 
   private void updateSampleStreams(@NullableType SampleStream[] streams) {
@@ -1390,6 +1447,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
   }
 
   private void onTracksEnded() {
+    for (SampleQueue sampleQueue : sampleQueues) {
+      sampleQueue.setReadEndTimeUs(endPositionUs);
+    }
     sampleQueuesBuilt = true;
     maybeFinishPrepare();
   }
@@ -1424,7 +1484,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     for (int i = 0; i < trackGroupCount; i++) {
       for (int queueIndex = 0; queueIndex < sampleQueues.length; queueIndex++) {
         SampleQueue sampleQueue = sampleQueues[queueIndex];
-        Format upstreamFormat = Assertions.checkStateNotNull(sampleQueue.getUpstreamFormat());
+        Format upstreamFormat = checkNotNull(sampleQueue.getUpstreamFormat());
         if (formatsMatch(upstreamFormat, trackGroups.get(i).getFormat(0))) {
           trackGroupToSampleQueueIndex[i] = queueIndex;
           break;
@@ -1475,8 +1535,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     int extractorTrackCount = sampleQueues.length;
     for (int i = 0; i < extractorTrackCount; i++) {
       @Nullable
-      String sampleMimeType =
-          Assertions.checkStateNotNull(sampleQueues[i].getUpstreamFormat()).sampleMimeType;
+      String sampleMimeType = checkNotNull(sampleQueues[i].getUpstreamFormat()).sampleMimeType;
       int trackType;
       if (MimeTypes.isVideo(sampleMimeType)) {
         trackType = C.TRACK_TYPE_VIDEO;
@@ -1511,7 +1570,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
     // Construct the set of exposed track groups.
     TrackGroup[] trackGroups = new TrackGroup[extractorTrackCount];
     for (int i = 0; i < extractorTrackCount; i++) {
-      Format sampleFormat = Assertions.checkStateNotNull(sampleQueues[i].getUpstreamFormat());
+      Format sampleFormat = checkNotNull(sampleQueues[i].getUpstreamFormat());
       if (i == primaryExtractorTrackIndex) {
         @Nullable List<Format> muxedAudioFormats = this.muxedAudioFormats;
         int muxedAudioFormatCount = (muxedAudioFormats == null ? 0 : muxedAudioFormats.size());
@@ -1523,7 +1582,10 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
             Format muxedAudioFormat = HlsMediaPeriod.getMuxedAudioFormat(muxedAudioFormats, playlistFormat);
             // The format.language may be miss if use playlistFormat.withManifestFormatInfo(muxedAudioFormat)
             // because of the playlistFormat.sampleMimeType is null.
-            playlistFormat = muxedAudioFormat;
+            // Keep the variant format if no audio group matches.
+            if (muxedAudioFormat != null) {
+              playlistFormat = muxedAudioFormat;
+            }
           }
           // If there's only a single variant (chunkSourceTrackCount == 1) then we can safely
           // retain all fields from sampleFormat. Else we need to use deriveFormat to retain only
@@ -1543,18 +1605,23 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
                 ? this.muxedAudioFormats
                 : null;
         String muxedTrackGroupId = uid + ":muxed:" + (i < primaryExtractorTrackIndex ? i : i - 1);
+        // One muxed audio format per HLS audio group.
         int muxedAudioFormatCount = (muxedAudioFormats == null ? 0 : muxedAudioFormats.size());
         Format firstMuxedAudioFormat = (muxedAudioFormatCount > 0 ? muxedAudioFormats.get(0) : null);
         Format[] formats = new Format[muxedAudioFormatCount > 0 ? muxedAudioFormatCount : 1];
         for (int j = 0; j < formats.length; j++) {
           Format playlistFormat = (j < muxedAudioFormatCount ? muxedAudioFormats.get(j) : firstMuxedAudioFormat);
-          formats[j] = deriveFormat(playlistFormat, sampleFormat, false);
+          formats[j] =
+              deriveFormat(playlistFormat, sampleFormat, /* propagateBitrates= */ false)
+                  .buildUpon()
+                  .setPrimaryTrackGroupId(uid)
+                  .build();
         }
         trackGroups[i] = new TrackGroup(muxedTrackGroupId, formats);
       }
     }
     this.trackGroups = createTrackGroupArrayWithDrmInfo(trackGroups);
-    Assertions.checkState(optionalTrackGroups == null);
+    checkState(optionalTrackGroups == null);
     optionalTrackGroups = Collections.emptySet();
   }
 
@@ -1618,9 +1685,9 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
 
   @EnsuresNonNull({"trackGroups", "optionalTrackGroups"})
   private void assertIsPrepared() {
-    Assertions.checkState(prepared);
-    Assertions.checkNotNull(trackGroups);
-    Assertions.checkNotNull(optionalTrackGroups);
+    checkState(prepared);
+    checkNotNull(trackGroups);
+    checkNotNull(optionalTrackGroups);
   }
 
   /**
@@ -1958,7 +2025,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
         int size,
         int offset,
         @Nullable CryptoData cryptoData) {
-      Assertions.checkNotNull(format);
+      checkNotNull(format);
       ParsableByteArray sample = getSampleAndTrimBuffer(size, offset);
       ParsableByteArray sampleForDelegate;
       if (Objects.equals(format.sampleMimeType, delegateFormat.sampleMimeType)) {
@@ -1975,8 +2042,7 @@ import org.checkerframework.checker.nullness.qual.RequiresNonNull;
                   delegateFormat.sampleMimeType, emsg.getWrappedMetadataFormat()));
           return;
         }
-        sampleForDelegate =
-            new ParsableByteArray(Assertions.checkNotNull(emsg.getWrappedMetadataBytes()));
+        sampleForDelegate = new ParsableByteArray(checkNotNull(emsg.getWrappedMetadataBytes()));
       } else {
         Log.w(TAG, "Ignoring sample for unsupported format: " + format.sampleMimeType);
         return;
